@@ -146,11 +146,20 @@ impl Parser<'_> {
         parse_script_into(text, self.depth + 1, self.comments, self.sites);
     }
 
+    fn record_assignment(&mut self, w: &Word) {
+        if let Some((name, value)) = w.assignment() {
+            self.sites.push(Site::Assign { name, value });
+        }
+    }
+
     fn parse_list(&mut self, stop: Stop) -> PResult<()> {
         let mut mode = Mode::Normal;
         let mut ctx: Vec<Ctx> = Vec::new();
         let mut cmd = self.new_cmd();
         let mut pipe: Option<Pipe> = None;
+        // The `for`/`select` loop variable, and whether its `in` was seen.
+        let mut for_var: Option<String> = None;
+        let mut for_in = false;
 
         loop {
             self.skip_blanks();
@@ -225,7 +234,14 @@ impl Parser<'_> {
                         continue;
                     }
                     match mode {
-                        Mode::ForHeader => {}
+                        Mode::ForHeader => match &for_var {
+                            None => for_var = Some(w.text.clone()),
+                            Some(var) if for_in => self.sites.push(Site::Assign {
+                                name: var.clone(),
+                                value: w,
+                            }),
+                            Some(_) => for_in = w.text == "in",
+                        },
                         Mode::CaseWord => mode = Mode::CaseIn,
                         Mode::CaseIn => mode = Mode::CasePattern,
                         Mode::CasePattern => {
@@ -242,12 +258,15 @@ impl Parser<'_> {
                                 if let Some(v) = w.assign_value() {
                                     let v = v.to_string();
                                     self.script(&v);
+                                    self.record_assignment(&w);
                                     continue;
                                 }
                                 if !w.quoted && !w.dynamic {
                                     match w.text.as_str() {
                                         "for" | "select" => {
                                             mode = Mode::ForHeader;
+                                            for_var = None;
+                                            for_in = false;
                                             continue;
                                         }
                                         "case" => {

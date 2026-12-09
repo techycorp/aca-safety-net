@@ -761,6 +761,9 @@ fn dispatch(name: &str, args: &[Word], cx: &mut Cx, level: usize) -> StdinUse {
                 if let Some(v) = w.assign_value() {
                     cx.script(v);
                 }
+                if let Some((name, value)) = w.assignment() {
+                    cx.sites.push(Site::Assign { name, value });
+                }
             }
             N
         }

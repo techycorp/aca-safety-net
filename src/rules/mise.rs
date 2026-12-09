@@ -614,4 +614,59 @@ mod tests {
     fn test_not_mise() {
         assert!(!segment("ls -la").is_blocked());
     }
+
+    // ── Variables in command position ───────────────────────────────────────
+
+    #[test]
+    fn test_variable_held_mise_is_checked_with_its_subcommand() {
+        // With the tool block off, the assignment alone is allowed, so only
+        // resolving `$M` can see the always-blocked subcommand.
+        let off = cfg_tool(false, &[]);
+        for cmd in [
+            "M=/opt/homebrew/bin/mise; $M trust",
+            "M=mise; \"$M\" trust",
+            "M=mise; ${M} trust",
+            "export M=mise; $M token github",
+            "M=mise\n$M mcp",
+            "for m in mise; do $m trust; done",
+            "M=x; M=mise; $M trust",
+        ] {
+            let d = raw(cmd, &off);
+            assert!(d.is_blocked(), "{cmd}");
+            assert_ne!(rule(d), "mise.blocked", "{cmd}");
+        }
+        for cmd in ["M=mise; $M install", "for m in mise; do $m ls; done"] {
+            assert!(!raw(cmd, &off).is_blocked(), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn test_variable_held_path_through_mise_installs_is_not_mise() {
+        for cmd in [
+            "BUN=$HOME/.local/share/mise/installs/bun/1.4.4/bin/bun; PATH=/usr/bin:/bin $BUN x.ts",
+            "BUN=${HOME}/.local/share/mise/installs/bun/1.4.4/bin/bun; $BUN x.ts",
+            "$HOME/.local/share/mise/installs/bun/1.4.4/bin/bun x.ts",
+        ] {
+            assert!(!raw(cmd, &cfg()).is_blocked(), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn test_dynamic_words_that_can_name_mise_stay_blocked() {
+        for cmd in [
+            "$HOME/bin/mise exec -- ls",
+            "${HOME}/mise exec -- ls",
+            "$(echo mise) exec",
+            "$(which mise) exec",
+            "M=$(which mise); $M exec -- bun x.ts",
+            "$(mise which mise) exec",
+            "$(X=mise; echo $X) exec",
+            "BUN=$(mise which bun); $BUN x.ts",
+            "${x:-mise} exec",
+            "$(cd /; echo mise) exec",
+            "${p:-/x/mise} exec",
+        ] {
+            assert!(raw(cmd, &cfg()).is_blocked(), "{cmd}");
+        }
+    }
 }
