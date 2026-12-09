@@ -1323,8 +1323,18 @@ fn test_fd_duplication_is_not_a_write_to_hook_config() {
         "echo x >.security-hook.toml",
         "echo x &> ~/.config/aca-safety-net/config.toml",
         "echo x >| .security-hook.toml",
+        "echo x >& .security-hook.toml",
+        "echo x >&.security-hook.toml",
+        "echo x >& ~/.config/aca-safety-net/config.toml",
+        "echo x >\"$HOME/.config/aca-safety-net/config.toml\"",
     ] {
         assert_bash_blocked(&config, cmd, "aca-safety-net config");
+    }
+    for cmd in [
+        "echo x > out.txt; ls .security-hook.toml",
+        "make > build.log && wc -l ~/.config/aca-safety-net/config.toml",
+    ] {
+        assert_bash_allowed(&config, cmd);
     }
 }
 
@@ -1399,10 +1409,39 @@ fn test_git_config_and_hook_files_protected() {
         "tee ~/.gitconfig < x",
         "sed -i '' s/a/b/ .git/config",
         "cp x .git/hooks/pre-push",
+        "echo x >& .git/hooks/pre-commit",
+        "echo x >~/.gitconfig",
+        "echo x >$HOME/.gitconfig",
+        "echo x >/Users/joe/.gitconfig",
+        "echo x >> /home/joe/.config/git/config",
     ] {
         assert_bash_blocked(&config, cmd, "git hooks");
     }
-    for cmd in ["ls .git/hooks", "git log 2>&1; ls .git/config"] {
+    for cmd in [
+        "ls .git/hooks",
+        "git log 2>&1; ls .git/config",
+        "grep x . > out.txt; ls .git/hooks/pre-commit",
+        "ls > o 2>&1; ls .git/config",
+        "echo done > log.txt && ls .git/hooks",
+        "echo x > dotfiles/.gitconfig",
+    ] {
+        assert_bash_allowed(&config, cmd);
+    }
+}
+
+#[test]
+fn test_git_with_another_home_blocked() {
+    let dir = TempDir::new().unwrap();
+    let config = create_config(&dir, r#"sensitive_files = []"#);
+    for cmd in [
+        "HOME=/tmp/h git commit -m x",
+        "XDG_CONFIG_HOME=/tmp/x git commit -m x",
+        "export HOME=/tmp/h; git commit -m x",
+        "HOME=/tmp/h bash -c 'git commit -m x'",
+    ] {
+        assert_bash_blocked(&config, cmd, "git hooks");
+    }
+    for cmd in ["HOME=/tmp/h cargo test", "git commit -m 'HOME is set'"] {
         assert_bash_allowed(&config, cmd);
     }
 }

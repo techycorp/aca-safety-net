@@ -231,12 +231,18 @@ const GIT_HOOK_DENY_RULES: &[(&str, &str)] = &[
     ),
     (
         "Bash",
-        r"(>[^&]|\b(tee|cp|mv|ln|install|rsync|dd|truncate|perl)\b|\bsed\b.*\s-i).*(\.git/(config|hooks)|(~|\$HOME|/Users/[^/\s]+|/home/[^/\s]+)/(\.gitconfig|\.config/git/config))|>(\.git/(config|hooks))",
+        concat!(
+            r#">[&|]?\s*['"]?([^\s;&|<>'"]*\.git/([^\s;&|<>'"]+/)?(config|hooks)\b|(~|\$HOME|\$\{HOME\}|/Users/[^/\s]+|/home/[^/\s]+)/(\.gitconfig|\.config/git/config)\b)"#,
+            r"|(\b(tee|cp|mv|ln|install|rsync|dd|truncate|perl)\b|\bsed\b[^;&|\n]*\s-i)[^;&|\n]*",
+            r"(\.git/(config|hooks)|(~|\$HOME|\$\{HOME\}|/Users/[^/\s]+|/home/[^/\s]+)/(\.gitconfig|\.config/git/config))",
+        ),
     ),
     (
         "Bash",
         r"\bGIT_CONFIG_(GLOBAL|SYSTEM|NOSYSTEM|COUNT|KEY_\d+|VALUE_\d+|PARAMETERS)=",
     ),
+    // Another HOME or XDG_CONFIG_HOME makes git read another global config.
+    ("Bash", r"\b(HOME|XDG_CONFIG_HOME)=.*\bgit\b"),
 ];
 
 /// Default deny rules: (tool, pattern, reason)
@@ -256,8 +262,13 @@ const DEFAULT_DENY_RULES: &[(&str, &str, &str)] = &[
     ("Write", CONFIG_FILE_PATH_RE, CONFIG_FILE_REASON),
     (
         "Bash",
-        // `>&N` duplicates a descriptor and writes no file.
-        r"(>[^&]|\b(tee|cp|mv|ln|install|rsync|dd|truncate|perl)\b|\bsed\b.*\s-i).*(\.security-hook\.toml|\.config/aca-safety-net/config\.toml)|>(\.security-hook\.toml|\.config/aca-safety-net/config\.toml)",
+        // A redirect whose target is the config, or a writing command in the
+        // same segment. `>&N` duplicates a descriptor and writes no file.
+        concat!(
+            r#">[&|]?\s*['"]?[^\s;&|<>'"]*(\.security-hook\.toml|\.config/aca-safety-net/config\.toml)"#,
+            r"|(\b(tee|cp|mv|ln|install|rsync|dd|truncate|perl)\b|\bsed\b[^;&|\n]*\s-i)[^;&|\n]*",
+            r"(\.security-hook\.toml|\.config/aca-safety-net/config\.toml)",
+        ),
         CONFIG_FILE_REASON,
     ),
     // Container environment

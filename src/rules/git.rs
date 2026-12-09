@@ -18,6 +18,7 @@ const GLOBAL_VALUE_FLAGS: &[&str] = &[
     "--work-tree",
     "--namespace",
     "--config-env",
+    "--attr-source",
 ];
 
 /// Check every place the command would run git, including nested and
@@ -35,18 +36,7 @@ pub fn analyze_git(sites: &ExecSites, config: &CompiledConfig) -> Decision {
 
 /// `words` are the arguments after `git`.
 fn analyze_git_words(words: &[&str], config: &CompiledConfig) -> Decision {
-    let mut i = 0;
-    let mut overrides = Vec::new();
-    while let Some(w) = words.get(i).filter(|w| w.starts_with('-')) {
-        if matches!(*w, "-c" | "--config-env") {
-            overrides.extend(words.get(i + 1).copied());
-        } else if let Some(v) = w.strip_prefix("--config-env=") {
-            overrides.push(v);
-        }
-        i += if GLOBAL_VALUE_FLAGS.contains(w) { 2 } else { 1 };
-    }
-    let subcommand = words.get(i).copied();
-    let args = words.get(i + 1..).unwrap_or_default();
+    let (overrides, subcommand, args) = split_global(words);
 
     if config.raw.git.block_hook_bypass {
         let decision = hook_bypass(&overrides, subcommand, args);
@@ -75,13 +65,57 @@ fn analyze_git_words(words: &[&str], config: &CompiledConfig) -> Decision {
     }
 }
 
+/// The `-c`/`--config-env` overrides, subcommand and arguments of the words
+/// after `git`.
+fn split_global<'w, 'a>(words: &'w [&'a str]) -> (Vec<&'a str>, Option<&'a str>, &'w [&'a str]) {
+    let mut i = 0;
+    let mut overrides = Vec::new();
+    while let Some(w) = words.get(i).filter(|w| w.starts_with('-')) {
+        if matches!(*w, "-c" | "--config-env") {
+            overrides.extend(words.get(i + 1).copied());
+        } else if let Some(v) = w.strip_prefix("--config-env=") {
+            overrides.push(v);
+        }
+        i += if GLOBAL_VALUE_FLAGS.contains(w) { 2 } else { 1 };
+    }
+    let subcommand = words.get(i).copied();
+    let args = words.get(i + 1..).unwrap_or_default();
+    (overrides, subcommand, args)
+}
+
 const HOOK_BYPASS_RULE: &str = "git.hook_bypass";
 
 /// Whether a `key=value` config override, or a bare key, sets a key that
-/// decides which git hooks run.
+/// decides which git hooks run, or includes another config file that could.
 fn is_hooks_key(kv: &str) -> bool {
     let key = kv.split('=').next().unwrap_or(kv).to_lowercase();
-    key == "core.hookspath" || key.starts_with("hook.")
+    key == "core.hookspath"
+        || key.starts_with("hook.")
+        || key == "include.path"
+        || (key.starts_with("includeif.") && key.ends_with(".path"))
+}
+
+/// Whether a git alias definition skips hooks when run: its git arguments,
+/// or for a `!` alias, any git run by its shell command.
+fn alias_skips_hooks(value: &str) -> bool {
+    if let Some(script) = value.strip_prefix('!') {
+        return ExecSites::parse(script)
+            .invocations(&["git"], SUBCOMMANDS)
+            .iter()
+            .any(|inv| {
+                let words: Vec<&str> = inv.argv.iter().map(String::as_str).collect();
+                let (overrides, subcommand, args) = split_global(&words);
+                hook_bypass(&overrides, subcommand, args).is_blocked()
+            });
+    }
+    let words: Vec<&str> = value.split_whitespace().collect();
+    let (overrides, subcommand, args) = split_global(&words);
+    hook_bypass(&overrides, subcommand, args).is_blocked()
+}
+
+fn alias_value(kv: &str) -> Option<&str> {
+    let (key, value) = kv.split_once('=')?;
+    key.to_lowercase().starts_with("alias.").then_some(value)
 }
 
 /// `--no-verify`, or an abbreviation of it. Where an abbreviation is
@@ -91,9 +125,10 @@ fn is_no_verify(arg: &str) -> bool {
     arg.len() >= "--no-v".len() && "--no-verify".starts_with(arg)
 }
 
-/// Whether a short-option cluster turns on `flag` before any option in
-/// `takes_value`, whose value is the rest of the cluster or the next word.
-fn short_flag(args: &[&str], flag: char, takes_value: &str) -> bool {
+/// Whether a short-option cluster turns on `flag` before any option that
+/// takes a value. A `value` option takes the rest of the cluster or else the
+/// next word; an `optional` one takes only the rest of the cluster.
+fn short_flag(args: &[&str], flag: char, value: &str, optional: &str) -> bool {
     let mut skip_next = false;
     for a in args {
         if std::mem::take(&mut skip_next) {
@@ -109,7 +144,10 @@ fn short_flag(args: &[&str], flag: char, takes_value: &str) -> bool {
             if c == flag {
                 return true;
             }
-            if takes_value.contains(c) {
+            if optional.contains(c) {
+                break;
+            }
+            if value.contains(c) {
                 skip_next = j + c.len_utf8() == cluster.len();
                 break;
             }
@@ -122,7 +160,10 @@ fn short_flag(args: &[&str], flag: char, takes_value: &str) -> bool {
 /// means that), `-c`/`--config-env` overrides of the hooks path or hook
 /// definitions, and `git config` changes to them.
 fn hook_bypass(overrides: &[&str], subcommand: Option<&str>, args: &[&str]) -> Decision {
-    if let Some(kv) = overrides.iter().find(|kv| is_hooks_key(kv)) {
+    let overridden = overrides
+        .iter()
+        .find(|kv| is_hooks_key(kv) || alias_value(kv).is_some_and(alias_skips_hooks));
+    if let Some(kv) = overridden {
         return Decision::block(
             HOOK_BYPASS_RULE,
             format!("git -c {kv} overrides which git hooks run; let the hooks run"),
@@ -132,8 +173,8 @@ fn hook_bypass(overrides: &[&str], subcommand: Option<&str>, args: &[&str]) -> D
         return Decision::allow();
     };
     let skips = match sub {
-        "commit" => args.iter().any(|a| is_no_verify(a)) || short_flag(args, 'n', "mFcCtuS"),
-        "am" => args.iter().any(|a| is_no_verify(a)) || short_flag(args, 'n', "CpS"),
+        "commit" => args.iter().any(|a| is_no_verify(a)) || short_flag(args, 'n', "mFcCt", "uS"),
+        "am" => args.iter().any(|a| is_no_verify(a)) || short_flag(args, 'n', "Cp", "S"),
         "push" | "merge" | "pull" | "rebase" => args.iter().any(|a| is_no_verify(a)),
         "config" => return config_hook_change(args),
         _ => false,
@@ -149,6 +190,8 @@ fn hook_bypass(overrides: &[&str], subcommand: Option<&str>, args: &[&str]) -> D
     Decision::allow()
 }
 
+/// Read actions. They count only before the key: after it git takes them
+/// as the value to write.
 const CONFIG_READS: &[&str] = &[
     "--get",
     "--get-all",
@@ -156,9 +199,10 @@ const CONFIG_READS: &[&str] = &[
     "--get-urlmatch",
     "--list",
     "-l",
-    "get",
-    "list",
 ];
+
+/// Read subcommands, valid only as the first argument.
+const CONFIG_READ_SUBCOMMANDS: &[&str] = &["get", "list"];
 
 const CONFIG_WRITES: &[&str] = &[
     "--unset",
@@ -194,13 +238,25 @@ fn config_hook_change(args: &[&str]) -> Decision {
     {
         return block("on the core or hook section");
     }
-    let Some(pos) = args.iter().position(|a| is_hooks_key(a)) else {
+    let Some(pos) = args
+        .iter()
+        .position(|a| is_hooks_key(a) || a.to_lowercase().starts_with("alias."))
+    else {
         return Decision::allow();
     };
-    let read = args.iter().any(|a| CONFIG_READS.contains(a))
-        || (pos + 1 == args.len() && !args.iter().any(|a| CONFIG_WRITES.contains(a)));
+    let before = &args[..pos];
+    let first_positional = args.iter().find(|a| !a.starts_with('-'));
+    let read = before.iter().any(|a| CONFIG_READS.contains(a))
+        || first_positional.is_some_and(|a| CONFIG_READ_SUBCOMMANDS.contains(a))
+        || (pos + 1 == args.len() && !before.iter().any(|a| CONFIG_WRITES.contains(a)));
     if read {
         return Decision::allow();
+    }
+    if !is_hooks_key(args[pos]) {
+        let value = args[pos + 1..].join(" ");
+        if !alias_skips_hooks(&value) {
+            return Decision::allow();
+        }
     }
     block(args[pos])
 }
@@ -565,6 +621,49 @@ mod tests {
             "git -C repo commit --no-verify -m x",
             "G=git; $G commit -n -m x",
             "bash -c 'git commit --no-verify -m x'",
+            "git commit -u -n -m x",
+            "git commit -S -n -m x",
+            "git am -S -n patch.mbox",
+            "git --attr-source HEAD commit --no-verify -m x",
+        ] {
+            assert!(hook_bypass(cmd), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn test_hook_skips_through_aliases_and_includes_blocked() {
+        for cmd in [
+            "git -c alias.c='commit --no-verify' c -m x",
+            "git -c alias.c='commit -n' c -m x",
+            "git -c alias.c='!git commit --no-verify' c",
+            "git -c alias.c='-c core.hooksPath=/x commit' c",
+            "git config alias.c 'commit --no-verify'",
+            "git config --global alias.c 'commit -n'",
+            "git config alias.c '!git commit --no-verify'",
+            "git config alias.c '!f() { git -c core.hooksPath=/x commit \"$@\"; }; f'",
+            "git -c include.path=/tmp/evil.cfg commit -m x",
+            "git -c includeIf.gitdir:/x/.path=/tmp/evil.cfg commit -m x",
+            "git config include.path /tmp/evil.cfg",
+            "git config --global includeIf.gitdir:~/src/.path /tmp/evil.cfg",
+        ] {
+            assert!(hook_bypass(cmd), "{cmd}");
+        }
+        for cmd in [
+            "git -c alias.st=status st",
+            "git config alias.st status",
+            "git config alias.c",
+        ] {
+            assert!(!hook_bypass(cmd), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn test_config_values_named_like_read_subcommands_are_writes() {
+        for cmd in [
+            "git config core.hooksPath list",
+            "git config core.hooksPath get",
+            "git config --global core.hooksPath -l",
+            "git config core.hooksPath --get",
         ] {
             assert!(hook_bypass(cmd), "{cmd}");
         }
@@ -607,6 +706,9 @@ mod tests {
             "git config user.name x",
             "git -c user.name=x commit -m y",
             "git log -n 3",
+            "git commit -uall -m x",
+            "git commit -Skey -m x",
+            "git --attr-source HEAD log -n 3",
         ] {
             assert!(!hook_bypass(cmd), "{cmd}");
         }
