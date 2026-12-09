@@ -17,19 +17,75 @@ fn candidates(target: &str) -> impl Iterator<Item = &str> {
     )
 }
 
+/// Commands that write the files named in their arguments.
+const WRITERS: &[&str] = &[
+    "tee", "cp", "mv", "ln", "install", "rsync", "dd", "truncate", "sed", "perl",
+];
+
+/// Commands that copy or move into a directory named in their arguments.
+const INTO_DIR: &[&str] = &["cp", "mv", "ln", "install", "rsync"];
+
+/// Commands that delete the files named in their arguments.
+const DELETERS: &[&str] = &["rm", "unlink", "trash"];
+
+/// Whether a `sed` or `perl` call edits files in place.
+fn in_place(name: &str, args: &[String]) -> bool {
+    args.iter().any(|a| match name {
+        "sed" => {
+            a == "--in-place"
+                || a.starts_with("--in-place=")
+                || (a.starts_with('-')
+                    && !a.starts_with("--")
+                    && a[1..].starts_with(|c| c != 'e' && c != 'f')
+                    && a.contains('i'))
+        }
+        "perl" => a.starts_with('-') && !a.starts_with("--") && a[1..].contains('i'),
+        _ => true,
+    })
+}
+
 pub fn analyze_writes(sites: &ExecSites, config: &CompiledConfig) -> Decision {
+    let hooks = config.raw.git.block_hook_bypass;
+    let config_block = || {
+        Decision::block(
+            "self_config.write",
+            "Writes the aca-safety-net config; ask the user to edit it",
+        )
+    };
+    let git_block = || {
+        Decision::block(
+            "git.hook_bypass",
+            "Writes git config or a git hook, which can turn git hooks off; ask the user",
+        )
+    };
     for target in sites.write_targets().flat_map(candidates) {
         if is_hook_config(target) {
-            return Decision::block(
-                "self_config.write",
-                "Writes the aca-safety-net config; ask the user to edit it",
-            );
+            return config_block();
         }
-        if config.raw.git.block_hook_bypass && is_git_hooks_file(target) {
-            return Decision::block(
-                "git.hook_bypass",
-                "Writes git config or a git hook, which can turn git hooks off; ask the user",
-            );
+        if hooks && is_git_hooks_file(target) {
+            return git_block();
+        }
+    }
+    for inv in sites.invocations(WRITERS, &[]) {
+        if !in_place(&inv.name, &inv.argv) {
+            continue;
+        }
+        let into_dir = INTO_DIR.contains(&inv.name.as_str());
+        for arg in &inv.argv {
+            let arg = arg.strip_prefix("of=").unwrap_or(arg);
+            for path in candidates(arg) {
+                if is_hook_config(path) || (into_dir && is_hook_config_dir(path)) {
+                    return config_block();
+                }
+                if hooks && (is_git_hooks_file(path) || (into_dir && is_git_dir(path))) {
+                    return git_block();
+                }
+            }
+        }
+    }
+    for inv in sites.invocations(DELETERS, &[]) {
+        if inv.argv.iter().any(|a| candidates(a).any(is_hook_config)) {
+            return config_block();
         }
     }
     Decision::allow()
@@ -40,6 +96,18 @@ fn is_hook_config(path: &str) -> bool {
     path == ".security-hook.toml"
         || path.ends_with("/.security-hook.toml")
         || path.ends_with("/aca-safety-net/config.toml")
+}
+
+/// The dir holding the hook's user config.
+fn is_hook_config_dir(path: &str) -> bool {
+    let p = path.trim_end_matches('/');
+    p.ends_with("/aca-safety-net") && (p.contains(".config/") || p.contains("XDG_CONFIG_HOME"))
+}
+
+/// A repo's `.git` dir, as a copy or move destination.
+fn is_git_dir(path: &str) -> bool {
+    let p = path.trim_end_matches('/');
+    p == ".git" || p.ends_with("/.git")
 }
 
 /// A repo's config or hooks, the user's global git config, or either

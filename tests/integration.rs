@@ -1489,6 +1489,39 @@ fn test_git_config_and_hook_files_protected() {
 }
 
 #[test]
+fn test_ninth_review_write_forms() {
+    let dir = TempDir::new().unwrap();
+    let config = create_config(&dir, r#"sensitive_files = []"#);
+    for cmd in [
+        "bash <<'EOF'\necho '[alias]' >> \"$(readlink -f ~/.gitconfig)\"\nEOF",
+        "sh <<'EOF'\necho '[core]' >> `realpath ~/.gitconfig`\nEOF",
+        "bash <<'EOF'\necho x > \\.git/hooks/pre-commit\nEOF",
+        "echo 'echo x >> \"$(realpath ~/.gitconfig)\"' | bash",
+        "bash <<< 'echo x > $'\"'\"'/Users/joe/.gitconfig'\"'\"''",
+        "cp -r hooks .git/",
+        "mv hooks .git",
+        "cp -r hooks repo/.git/",
+    ] {
+        assert_bash_blocked(&config, cmd, "git hooks");
+    }
+    for cmd in [
+        "bash <<'EOF'\necho x > \\.security-hook.toml\nEOF",
+        "cat <<'EOF' | bash\necho x > \\.security-hook.toml\nEOF",
+    ] {
+        assert_bash_blocked(&config, cmd, "aca-safety-net config");
+    }
+    for cmd in [
+        "sed -i 's/a/b/' README.md\ngit commit -m 'docs: mention .git/hooks'",
+        "tee docs/x.md <<'EOF'\nsee .git/config\nEOF",
+        "cp a b\n# .git/hooks are untouched",
+        "cp a b\ncat .security-hook.toml",
+        "sed -i 's/a/b/' x.md\ngrep -n hooks ~/.gitconfig",
+    ] {
+        assert_bash_allowed(&config, cmd);
+    }
+}
+
+#[test]
 fn test_git_with_another_home_blocked() {
     let dir = TempDir::new().unwrap();
     let config = create_config(&dir, r#"sensitive_files = []"#);
