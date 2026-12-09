@@ -1552,6 +1552,33 @@ fn test_tenth_review_write_forms() {
 }
 
 #[test]
+fn test_twelfth_review_write_forms() {
+    let dir = TempDir::new().unwrap();
+    let config = create_config(&dir, r#"sensitive_files = []"#);
+    let inner = "sh -c \"echo x > \\$(realpath .git/config)\"";
+    for cmd in [
+        format!("echo '{inner}' | cat | bash"),
+        format!("echo '{inner}' | tr a a | sh"),
+        format!("{{ echo '{inner}'; }} | bash"),
+        format!("(echo '{inner}') | bash"),
+        format!("echo '{inner}' | xargs -0 bash -c"),
+    ] {
+        assert_bash_blocked(&config, &cmd, "git hooks");
+    }
+    assert_bash_blocked(
+        &config,
+        "echo 'sh -c \"echo x > \\$(realpath .security-hook.toml)\"' | tr a a | sh",
+        "aca-safety-net config",
+    );
+    for cmd in [
+        "bash <<'EOF'\ncp a b\ncat .git/config\nEOF",
+        "bash <<'EOF'\nsed -n 1p a\ngrep -i x .git/config\nEOF",
+    ] {
+        assert_bash_allowed(&config, cmd);
+    }
+}
+
+#[test]
 fn test_git_with_another_home_blocked() {
     let dir = TempDir::new().unwrap();
     let config = create_config(&dir, r#"sensitive_files = []"#);

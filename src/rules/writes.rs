@@ -1,11 +1,39 @@
-//! Shell redirects that write a protected file: the hook's own config, and
-//! (with `git.block_hook_bypass`) git config and hook files. Checks each
-//! redirect's target after quote removal, including redirects inside
-//! nested scripts (`bash -c "..."`), so quoting and escaping can't hide it.
+//! Shell commands that write or delete a protected file: the hook's own
+//! config, and (with `git.block_hook_bypass`) git config and hook files.
+//! Checks each redirect's target after quote removal, including redirects in
+//! nested scripts (`bash -c "..."`), and the arguments of write commands.
+//! Commands that run shell code the parser can't read (`... | bash`) also
+//! get the broad one-line text rules.
 
 use crate::config::CompiledConfig;
 use crate::decision::Decision;
 use crate::shell::exec_sites::{ExecSites, SiteKind};
+use once_cell::sync::Lazy;
+use regex::Regex;
+
+/// Programs that run shell code they get at runtime (stdin, arguments built
+/// by another command), which the parser can't read.
+const CODE_RUNNERS: &[&str] = &[
+    "sh", "bash", "zsh", "dash", "ksh", "mksh", "fish", "eval", "xargs",
+];
+
+/// The broad one-line text rules from before the parser checks: a `>` or a
+/// write command, then a protected path later on the line. Used for commands
+/// that run shell code the parser can't read.
+static OPAQUE_HOOK_CONFIG: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(>[^&]|\b(tee|cp|mv|ln|install|rsync|dd|truncate|perl)\b|\bsed\b.*\s-i).*(\.security-hook\.toml|\.config/aca-safety-net/config\.toml)|>(\.security-hook\.toml|\.config/aca-safety-net/config\.toml)").unwrap()
+});
+static OPAQUE_GIT: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(>[^&]|\b(tee|cp|mv|ln|install|rsync|dd|truncate|perl)\b|\bsed\b.*\s-i).*(\.git/(config|hooks)|(~|\$HOME|/Users/[^/\s]+|/home/[^/\s]+)/(\.gitconfig|\.config/git/config))|>(\.git/(config|hooks))").unwrap()
+});
+
+/// Whether the command runs a shell, `eval` or `xargs`, by any word's basename.
+fn runs_code(command: &str) -> bool {
+    command
+        .split(|c: char| c.is_whitespace() || "|;&(){}'\"`$<>".contains(c))
+        .filter_map(|w| w.rsplit('/').next())
+        .any(|w| CODE_RUNNERS.contains(&w))
+}
 
 /// The target, and each word inside it, so a protected path wrapped in a
 /// substitution (`"$(realpath ~/.gitconfig)"`) is seen.
@@ -44,7 +72,7 @@ fn in_place(name: &str, args: &[String]) -> bool {
     })
 }
 
-pub fn analyze_writes(sites: &ExecSites, config: &CompiledConfig) -> Decision {
+pub fn analyze_writes(command: &str, sites: &ExecSites, config: &CompiledConfig) -> Decision {
     let hooks = config.raw.git.block_hook_bypass;
     let config_block = || {
         Decision::block(
@@ -58,6 +86,14 @@ pub fn analyze_writes(sites: &ExecSites, config: &CompiledConfig) -> Decision {
             "Writes git config or a git hook, which can turn git hooks off; ask the user",
         )
     };
+    if runs_code(command) {
+        if OPAQUE_HOOK_CONFIG.is_match(command) {
+            return config_block();
+        }
+        if hooks && OPAQUE_GIT.is_match(command) {
+            return git_block();
+        }
+    }
     for target in sites.write_targets().flat_map(candidates) {
         if is_hook_config(target) {
             return config_block();
@@ -67,7 +103,7 @@ pub fn analyze_writes(sites: &ExecSites, config: &CompiledConfig) -> Decision {
         }
     }
     for inv in sites.invocations(WRITERS, &[]) {
-        if !in_place(&inv.name, &inv.argv) {
+        if inv.kind != SiteKind::Command || !in_place(&inv.name, &inv.argv) {
             continue;
         }
         for arg in &inv.argv {
@@ -94,7 +130,9 @@ pub fn analyze_writes(sites: &ExecSites, config: &CompiledConfig) -> Decision {
         }
     }
     for inv in sites.invocations(DELETERS, &[]) {
-        if inv.argv.iter().any(|a| candidates(a).any(is_hook_config)) {
+        if inv.kind == SiteKind::Command
+            && inv.argv.iter().any(|a| candidates(a).any(is_hook_config))
+        {
             return config_block();
         }
     }
@@ -108,7 +146,6 @@ fn is_hook_config(path: &str) -> bool {
         || path.ends_with("/aca-safety-net/config.toml")
 }
 
-/// Options of `cp`, `mv`, `ln`, `install` and `rsync` that take a separate value.
 /// Options of `cp`, `mv`, `ln` and `install` that take a separate value.
 const VALUE_OPTS: &[&str] = &[
     "-S", "--suffix", "-m", "--mode", "-o", "--owner", "-g", "--group",
@@ -231,7 +268,7 @@ mod tests {
     use crate::config::Config;
 
     fn blocked_with(cmd: &str, config: &CompiledConfig) -> Option<String> {
-        analyze_writes(&ExecSites::parse(cmd), config)
+        analyze_writes(cmd, &ExecSites::parse(cmd), config)
             .block_info()
             .map(|b| b.reason.clone())
     }
@@ -305,6 +342,16 @@ mod tests {
         let cmd = format!("echo 'echo a > out' > in{}", " | bash".repeat(15));
         let writes = ExecSites::parse(&cmd).write_targets().count();
         assert!(writes <= 32, "{writes} write sites for 15 stages");
+    }
+
+    #[test]
+    fn test_nested_substitutions_into_a_shell_are_parsed_once_each() {
+        let mut cmd = "echo a > out".to_string();
+        for _ in 0..8 {
+            cmd = format!("printf %s \"$({cmd})\" | sh");
+        }
+        let writes = ExecSites::parse(&cmd).write_targets().count();
+        assert!(writes <= 16, "{writes} write sites for 8 levels");
     }
 
     #[test]

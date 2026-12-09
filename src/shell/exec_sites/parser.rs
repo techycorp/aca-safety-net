@@ -41,36 +41,6 @@ pub fn parse_script_into(text: &str, depth: usize, comments: bool, sites: &mut V
     }
 }
 
-/// Record the file writes of shell code read on stdin (a heredoc, a
-/// herestring, or a pipe's left side), so a write in it is checked like one
-/// in the command itself. For a pipe, `text` is the left side's commands, and
-/// the arguments of `echo` and `printf` there are the code.
-pub fn stdin_script_writes(
-    text: &str,
-    depth: usize,
-    comments: bool,
-    from_pipe: bool,
-    sites: &mut Vec<Site>,
-) {
-    let mut parsed = Vec::new();
-    parse_script_into(text, depth + 1, comments, &mut parsed);
-    let mut printed = Vec::new();
-    for site in parsed {
-        match site {
-            Site::Write(_) => sites.push(site),
-            Site::Command { argv, .. }
-                if from_pipe && matches!(argv[0].text.as_str(), "echo" | "printf") =>
-            {
-                printed.extend(argv[1..].iter().map(|w| w.text.clone()));
-            }
-            _ => {}
-        }
-    }
-    for code in printed {
-        stdin_script_writes(&code, depth + 1, comments, false, sites);
-    }
-}
-
 struct Parser<'s> {
     src: Vec<char>,
     pos: usize,
@@ -101,8 +71,6 @@ struct Cmd {
 /// The commands of the pipeline being built, for `... | sh`.
 struct Pipe {
     start: usize,
-    /// Where the stage feeding the next command starts.
-    last: usize,
     serials: Vec<usize>,
 }
 
@@ -349,14 +317,6 @@ impl Parser<'_> {
                 self.stdin_use.insert(done.serial, stdin);
                 if let Some(p) = pipe.as_ref() {
                     let left = self.slice(p.start, done.start);
-                    if stdin == StdinUse::Anywhere {
-                        // Only the stage just left: earlier stages feed it,
-                        // not the shell, and re-parsing them would repeat
-                        // the work at every `| sh`.
-                        let stage = self.slice(p.last, done.start);
-                        let stage = stage.trim_end().trim_end_matches('&').trim_end_matches('|');
-                        stdin_script_writes(stage, self.depth, self.comments, true, self.sites);
-                    }
                     if let Some(site) = stdin.site(left) {
                         self.sites.push(site);
                     }
@@ -369,10 +329,8 @@ impl Parser<'_> {
         if into_pipe {
             let p = pipe.get_or_insert(Pipe {
                 start: done.start,
-                last: done.start,
                 serials: Vec::new(),
             });
-            p.last = done.start;
             p.serials.push(done.serial);
         } else {
             *pipe = None;
@@ -496,9 +454,6 @@ impl Parser<'_> {
             }
             if !h.quoted {
                 self.scan_expansions(&body);
-            }
-            if self.stdin_use.get(&h.serial) == Some(&StdinUse::Anywhere) {
-                stdin_script_writes(&body, self.depth, self.comments, false, self.sites);
             }
             if let Some(site) = self.stdin_use.get(&h.serial).and_then(|u| u.site(body)) {
                 self.sites.push(site);

@@ -75,7 +75,7 @@ pub fn analyze_command(command: &str, config: &CompiledConfig, cwd: Option<&str>
         &|| analyze_env_raw(&sites),
         &|| analyze_uv(&sites),
         &|| analyze_pipenv(&sites),
-        &|| analyze_writes(&sites, config),
+        &|| analyze_writes(command, &sites, config),
         &|| analyze_git(&sites, config),
         &|| analyze_rm(&sites, config, cwd),
         &|| analyze_find(&sites),
