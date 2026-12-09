@@ -206,6 +206,39 @@ const DEFAULT_READ_COMMANDS: &[&str] = &[
     "hexdump", "bat", "view",
 ];
 
+const GIT_HOOK_REASON: &str = "Can turn git hooks off; ask the user to change git config or hooks";
+
+/// Writes and environment overrides that can change which git hooks run:
+/// repo and worktree config, the repo's hooks dir, the user's global git
+/// config, and the GIT_CONFIG_* variables. Applied when
+/// `git.block_hook_bypass` is on. (tool, pattern)
+const GIT_HOOK_DENY_RULES: &[(&str, &str)] = &[
+    (
+        "Edit",
+        r"(^|/)\.git/(.+/)?config(\.worktree)?$|(^|/)\.git/hooks/",
+    ),
+    (
+        "Write",
+        r"(^|/)\.git/(.+/)?config(\.worktree)?$|(^|/)\.git/hooks/",
+    ),
+    (
+        "Edit",
+        r"^(~|\$HOME|/Users/[^/]+|/home/[^/]+)/(\.gitconfig|\.config/git/config)$",
+    ),
+    (
+        "Write",
+        r"^(~|\$HOME|/Users/[^/]+|/home/[^/]+)/(\.gitconfig|\.config/git/config)$",
+    ),
+    (
+        "Bash",
+        r"(>[^&]|\b(tee|cp|mv|ln|install|rsync|dd|truncate|perl)\b|\bsed\b.*\s-i).*(\.git/(config|hooks)|(~|\$HOME|/Users/[^/\s]+|/home/[^/\s]+)/(\.gitconfig|\.config/git/config))|>(\.git/(config|hooks))",
+    ),
+    (
+        "Bash",
+        r"\bGIT_CONFIG_(GLOBAL|SYSTEM|NOSYSTEM|COUNT|KEY_\d+|VALUE_\d+|PARAMETERS)=",
+    ),
+];
+
 /// Default deny rules: (tool, pattern, reason)
 const DEFAULT_DENY_RULES: &[(&str, &str, &str)] = &[
     // Environment exposure — `env`, `printenv`, `gprintenv` are handled by
@@ -223,7 +256,8 @@ const DEFAULT_DENY_RULES: &[(&str, &str, &str)] = &[
     ("Write", CONFIG_FILE_PATH_RE, CONFIG_FILE_REASON),
     (
         "Bash",
-        r"(>|\b(tee|cp|mv|ln|install|rsync|dd|truncate|perl)\b|\bsed\b.*\s-i).*(\.security-hook\.toml|\.config/aca-safety-net/config\.toml)",
+        // `>&N` duplicates a descriptor and writes no file.
+        r"(>[^&]|\b(tee|cp|mv|ln|install|rsync|dd|truncate|perl)\b|\bsed\b.*\s-i).*(\.security-hook\.toml|\.config/aca-safety-net/config\.toml)|>(\.security-hook\.toml|\.config/aca-safety-net/config\.toml)",
         CONFIG_FILE_REASON,
     ),
     // Container environment
@@ -348,6 +382,8 @@ pub struct GitConfig {
     pub force_push_allowed_branches: Vec<String>,
     /// Allow `git branch -D` (and `-d -f`).
     pub allow_branch_force_delete: bool,
+    /// Block agents from skipping git hooks (`--no-verify`, hooks-path overrides).
+    pub block_hook_bypass: bool,
 }
 
 impl Default for GitConfig {
@@ -357,6 +393,7 @@ impl Default for GitConfig {
             block_add_sensitive: true,
             force_push_allowed_branches: vec![],
             allow_branch_force_delete: false,
+            block_hook_bypass: true,
         }
     }
 }
@@ -570,6 +607,9 @@ impl Config {
         if other.git.allow_branch_force_delete != d.git.allow_branch_force_delete {
             self.git.allow_branch_force_delete = other.git.allow_branch_force_delete;
         }
+        if other.git.block_hook_bypass != d.git.block_hook_bypass {
+            self.git.block_hook_bypass = other.git.block_hook_bypass;
+        }
         if other.rm.block_outside_cwd != d.rm.block_outside_cwd {
             self.rm.block_outside_cwd = other.rm.block_outside_cwd;
         }
@@ -635,9 +675,19 @@ impl Config {
             })
             .transpose()?;
 
+        let hook_rules = GIT_HOOK_DENY_RULES
+            .iter()
+            .filter(|_| self.git.block_hook_bypass)
+            .map(|(tool, pattern)| DenyRule {
+                tool: tool.to_string(),
+                pattern: pattern.to_string(),
+                reason: GIT_HOOK_REASON.to_string(),
+            });
         let deny_patterns = self
             .deny
             .iter()
+            .cloned()
+            .chain(hook_rules)
             .map(|rule| {
                 let re = Regex::new(&rule.pattern).map_err(|e| ConfigError::Regex {
                     pattern: rule.pattern.clone(),

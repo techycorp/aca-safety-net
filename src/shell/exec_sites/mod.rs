@@ -13,6 +13,8 @@ mod commands;
 mod parser;
 mod pattern;
 
+use std::collections::HashMap;
+
 use pattern::{
     InterpKind, contains_name, expand_braces, glob_match, has_exec_primitive, has_literal,
 };
@@ -50,6 +52,33 @@ impl Word {
     fn assign_value(&self) -> Option<&str> {
         self.assign.map(|i| &self.text[i..])
     }
+
+    /// The variable name and value of a `NAME=value` or `NAME+=value` word.
+    fn assignment(&self) -> Option<(String, Word)> {
+        let i = self.assign?;
+        let name = self.text[..i - 1].trim_end_matches('+');
+        let name = name.split('[').next().unwrap_or(name);
+        let value = Word {
+            text: self.text[i..].to_string(),
+            subs: self.subs.clone(),
+            assign: None,
+            ..self.clone()
+        };
+        Some((name.to_string(), value))
+    }
+
+    /// The variable named by a word that is only `$NAME` or `${NAME}`.
+    fn var_ref(&self) -> Option<&str> {
+        let rest = self.text.strip_prefix('$')?;
+        let name = match rest.strip_prefix('{') {
+            Some(inner) => inner.strip_suffix('}')?,
+            None => rest,
+        };
+        let mut chars = name.chars();
+        let valid = matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
+            && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
+        valid.then_some(name)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -67,6 +96,8 @@ enum Site {
     Anywhere(String),
     /// Interpreter code that runs the tool if it names it and can start a process.
     Interp(String, InterpKind),
+    /// A value assigned to a shell variable, for resolving `$NAME` in command position.
+    Assign { name: String, value: Word },
 }
 
 /// One place where a tool would run.
@@ -122,10 +153,31 @@ impl ExecSites {
     /// Every site where one of `names` would run. `subcommands` are the
     /// tool's known subcommands, used to spot `<unknown-cmd> ... tool sub`.
     pub fn invocations(&self, names: &[&str], subcommands: &[&str]) -> Vec<Invocation> {
+        let mut assigned: HashMap<&str, Vec<&Word>> = HashMap::new();
+        for site in &self.sites {
+            if let Site::Assign { name, value } = site {
+                assigned.entry(name.as_str()).or_default().push(value);
+            }
+        }
         let mut out = Vec::new();
         for site in &self.sites {
             for &name in names {
                 match_site(site, name, subcommands, &mut out);
+                if let Site::Command {
+                    argv,
+                    adjacency,
+                    open,
+                } = site
+                {
+                    for resolved in resolve_command_word(argv, &assigned) {
+                        let site = Site::Command {
+                            argv: resolved,
+                            adjacency: *adjacency,
+                            open: *open,
+                        };
+                        match_site(&site, name, subcommands, &mut out);
+                    }
+                }
             }
         }
         let mut unique: Vec<Invocation> = Vec::with_capacity(out.len());
@@ -136,6 +188,33 @@ impl ExecSites {
         }
         unique
     }
+}
+
+/// The argv a command would have with its `$NAME` command word replaced by
+/// each value assigned to NAME anywhere in the command. An unquoted
+/// reference is split into words, as the shell would.
+fn resolve_command_word(argv: &[Word], assigned: &HashMap<&str, Vec<&Word>>) -> Vec<Vec<Word>> {
+    let Some(values) = argv[0].var_ref().and_then(|v| assigned.get(v)) else {
+        return Vec::new();
+    };
+    values
+        .iter()
+        .filter_map(|value| {
+            let head: Vec<Word> = if argv[0].quoted {
+                vec![(*value).clone()]
+            } else {
+                value
+                    .text
+                    .split_whitespace()
+                    .map(|t| Word {
+                        text: t.to_string(),
+                        ..(*value).clone()
+                    })
+                    .collect()
+            };
+            (!head.is_empty()).then(|| head.into_iter().chain(argv[1..].iter().cloned()).collect())
+        })
+        .collect()
 }
 
 fn match_site(site: &Site, name: &str, subcommands: &[&str], out: &mut Vec<Invocation>) {
@@ -207,6 +286,7 @@ fn match_site(site: &Site, name: &str, subcommands: &[&str], out: &mut Vec<Invoc
                 push_opaque(code, name, &hit, out);
             }
         }
+        Site::Assign { .. } => {}
     }
 }
 
@@ -253,22 +333,41 @@ fn opaque_words(text: &str) -> Vec<String> {
 
 /// Whether `word`, in command position, could resolve to the program `name`.
 fn word_matches(word: &Word, name: &str) -> bool {
-    if word.dynamic && contains_name(&word.text, name) {
-        return true;
+    if word.dynamic {
+        if let Some(base) = literal_basename(&word.text) {
+            return name_matches(word, base, name);
+        }
+        if contains_name(&word.text, name) {
+            return true;
+        }
     }
     let candidates = if word.brace {
         expand_braces(&word.text)
     } else {
         vec![word.text.clone()]
     };
-    candidates.iter().any(|c| {
-        let n = normalize_command_name(c);
-        if word.glob {
-            has_literal(&n) && glob_match(&n, name)
-        } else {
-            n == name
-        }
-    })
+    candidates.iter().any(|c| name_matches(word, c, name))
+}
+
+fn name_matches(word: &Word, candidate: &str, name: &str) -> bool {
+    let n = normalize_command_name(candidate);
+    if word.glob {
+        has_literal(&n) && glob_match(&n, name)
+    } else {
+        n == name
+    }
+}
+
+/// The literal last path component of a word whose expansions all come
+/// before its last `/` (`$HOME/bin/bun`): the program name, whatever they
+/// expand to. `None` when an expansion may hold the last component.
+fn literal_basename(text: &str) -> Option<&str> {
+    let (_, base) = text.rsplit_once('/')?;
+    let plain = !base.is_empty()
+        && base
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._+-@".contains(c));
+    plain.then_some(base)
 }
 
 /// Reduce a quote-removed command word to the name the shell resolves.
