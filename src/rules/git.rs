@@ -25,12 +25,25 @@ const GLOBAL_VALUE_FLAGS: &[&str] = &[
 /// wrapped forms.
 pub fn analyze_git(sites: &ExecSites, config: &CompiledConfig) -> Decision {
     let invocations = sites.invocations(&["git"], SUBCOMMANDS);
-    if config.raw.git.block_hook_bypass && !invocations.is_empty() && moves_git_home(sites) {
-        return Decision::block(
-            HOOK_BYPASS_RULE,
-            "setting or unsetting HOME or XDG_CONFIG_HOME in a command that runs git makes git \
-             read another global config, which can drop the git hooks; run git with the user's HOME",
-        );
+    if config.raw.git.block_hook_bypass {
+        if removes_hook_file(sites) {
+            return Decision::block(
+                HOOK_BYPASS_RULE,
+                "removing a git hook or changing its mode skips it (git skips a hook it can't \
+                 run); let the git hooks run",
+            );
+        }
+        if invocations.iter().any(may_run_hooks)
+            && let Some(var) = hook_env_change(sites)
+        {
+            return Decision::block(
+                HOOK_BYPASS_RULE,
+                format!(
+                    "{var} in a command that runs git can skip the git hooks (another \
+                     global git config, or a hook framework's skip switch); let the hooks run"
+                ),
+            );
+        }
     }
     for inv in invocations {
         let words: Vec<&str> = inv.argv.iter().map(String::as_str).collect();
@@ -45,14 +58,53 @@ pub fn analyze_git(sites: &ExecSites, config: &CompiledConfig) -> Decision {
 /// Variables git uses to find the user's global config.
 const GIT_HOME_VARS: &[&str] = &["HOME", "XDG_CONFIG_HOME"];
 
-/// Whether the command assigns or unsets a variable git uses to find the
-/// global config, anywhere in it (prefixes, statements, nested scripts).
-fn moves_git_home(sites: &ExecSites) -> bool {
-    sites.assigns(GIT_HOME_VARS)
-        || sites
-            .invocations(&["unset"], &[])
-            .iter()
-            .any(|inv| inv.argv.iter().any(|a| GIT_HOME_VARS.contains(&a.as_str())))
+/// Hook frameworks' switches for skipping their hooks: pre-commit (`SKIP`),
+/// husky (`HUSKY`, and `HUSKY_SKIP_HOOKS` in v4), lefthook (`LEFTHOOK`,
+/// `LEFTHOOK_EXCLUDE`).
+const HOOK_SKIP_VARS: &[&str] = &[
+    "SKIP",
+    "HUSKY",
+    "HUSKY_SKIP_HOOKS",
+    "LEFTHOOK",
+    "LEFTHOOK_EXCLUDE",
+];
+
+/// The variable a command assigns (anywhere: prefixes, statements, nested
+/// scripts) or unsets that changes which git hooks run.
+fn hook_env_change(sites: &ExecSites) -> Option<&'static str> {
+    let vars = GIT_HOME_VARS.iter().chain(HOOK_SKIP_VARS);
+    let unsets = sites.invocations(&["unset"], &[]);
+    vars.copied()
+        .find(|v| sites.assigns(&[v]) || unsets.iter().any(|inv| inv.argv.iter().any(|a| a == v)))
+}
+
+/// Builtins that run no hooks besides the read-only ones.
+const NO_HOOK_BUILTINS: &[&str] = &["init", "config", "rev-parse", "version", "remote"];
+
+/// Whether a git invocation may run hooks: anything but a builtin known not
+/// to, including aliases.
+fn may_run_hooks(inv: &crate::shell::exec_sites::Invocation) -> bool {
+    let words: Vec<&str> = inv.argv.iter().map(String::as_str).collect();
+    let (_, subcommand, _) = split_global(&words);
+    subcommand.is_some_and(|s| !READ_BUILTINS.contains(&s) && !NO_HOOK_BUILTINS.contains(&s))
+}
+
+/// A path to a repo's hooks dir or a file in it.
+fn is_hooks_path(word: &str) -> bool {
+    let w = word.trim_end_matches('/');
+    let at = |i: usize| i == 0 || w.as_bytes()[i - 1] == b'/';
+    w.match_indices(".git/hooks").any(|(i, _)| {
+        let end = i + ".git/hooks".len();
+        at(i) && (end == w.len() || w.as_bytes()[end] == b'/')
+    })
+}
+
+/// `rm`, `unlink` or `chmod` run on a hook file or the hooks dir.
+fn removes_hook_file(sites: &ExecSites) -> bool {
+    sites
+        .invocations(&["rm", "unlink", "chmod"], &[])
+        .iter()
+        .any(|inv| inv.argv.iter().any(|a| is_hooks_path(a)))
 }
 
 /// `words` are the arguments after `git`.
@@ -792,6 +844,38 @@ mod tests {
             "git log -S --no-verify",
             "git log --grep --no-verify",
             "git show HEAD -- --no-verify",
+        ] {
+            assert!(!hook_bypass(cmd), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn test_fourth_review_hook_skips_blocked() {
+        for cmd in [
+            "SKIP=lint git commit -m x",
+            "HUSKY=0 git commit -m x",
+            "HUSKY_SKIP_HOOKS=1 git commit -m x",
+            "LEFTHOOK=0 git push",
+            "LEFTHOOK_EXCLUDE=lint git commit -m x",
+            "export HUSKY=0; git commit -m x",
+            "sudo HOME=/tmp/h git commit -m x",
+            "chmod -x .git/hooks/pre-commit",
+            "rm .git/hooks/pre-commit",
+            "rm -rf .git/hooks",
+            "sudo rm -f repo/.git/hooks/pre-push",
+            "unlink .git/hooks/commit-msg",
+        ] {
+            assert!(hook_bypass(cmd), "{cmd}");
+        }
+        for cmd in [
+            "chmod +x build.sh && ls .git/hooks",
+            "rm -f out.log; cat .git/hooks/pre-commit",
+            "rm -rf .git/hooks-backup",
+            "git commit -m 'fix: rm stale .git/hooks docs'",
+            "HOME=/tmp/h git status",
+            "export HOME=/tmp/t && git init -q r",
+            "HUSKY=0 npm ci",
+            "SKIP=1 make && git log -n 1",
         ] {
             assert!(!hook_bypass(cmd), "{cmd}");
         }

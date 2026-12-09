@@ -70,6 +70,17 @@ impl<'s> Cx<'s> {
         stdin
     }
 
+    /// A `NAME=value` word: its value is parsed as a script, and the
+    /// variable recorded.
+    fn assignment(&mut self, w: &Word) {
+        if let Some(v) = w.assign_value() {
+            self.script(v);
+        }
+        if let Some((name, value)) = w.assignment() {
+            self.sites.push(Site::Assign { name, value });
+        }
+    }
+
     fn anywhere(&mut self, text: &str) {
         self.sites.push(Site::Anywhere(text.to_string()));
     }
@@ -1181,8 +1192,8 @@ fn sudo(args: &[Word], cx: &mut Cx, level: usize) -> StdinUse {
         return StdinUse::None;
     }
     let mut i = o.rest;
-    while let Some(v) = args.get(i).and_then(Word::assign_value) {
-        cx.script(v);
+    while let Some(w) = args.get(i).filter(|w| w.assign.is_some()) {
+        cx.assignment(w);
         i += 1;
     }
     cx.inner(&args[i..], level)
@@ -1209,8 +1220,8 @@ fn env_cmd(args: &[Word], cx: &mut Cx, level: usize) -> StdinUse {
     if args.get(i).is_some_and(|w| w.text == "-") {
         i += 1;
     }
-    while let Some(v) = args.get(i).and_then(Word::assign_value) {
-        cx.script(v);
+    while let Some(w) = args.get(i).filter(|w| w.assign.is_some()) {
+        cx.assignment(w);
         i += 1;
     }
     cx.inner(&args[i.min(args.len())..], level)
