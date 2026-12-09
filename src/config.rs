@@ -258,7 +258,7 @@ const DEFAULT_DENY_RULES: &[(&str, &str, &str)] = &[
         "Bash",
         // `>&N` duplicates a descriptor and writes no file; `>&file` writes
         // the file, so its one target word is checked.
-        r"(>[^&]|\b(tee|cp|mv|ln|install|rsync|dd|truncate|perl)\b|\bsed\b.*\s-i).*(\.security-hook\.toml|\.config/aca-safety-net/config\.toml)|>(\.security-hook\.toml|\.config/aca-safety-net/config\.toml)|>&\s*[^\s;&|<>]*(\.security-hook\.toml|\.config/aca-safety-net/config\.toml)",
+        r"(>[^&]|\b(tee|cp|mv|ln|install|rsync|dd|truncate|perl)\b|\bsed\b.*\s-i).*(\.security-hook\.toml|\.config/aca-safety-net/config\.toml)|>(\.security-hook\.toml|\.config/aca-safety-net/config\.toml)|>&\s*[^\s;&|<>)`]*(\.security-hook\.toml|\.config/aca-safety-net/config\.toml)",
         CONFIG_FILE_REASON,
     ),
     // Container environment
@@ -1296,6 +1296,11 @@ env_files = false
             "Bash",
             "make >&2 && wc -l ~/.config/aca-safety-net/config.toml"
         ));
+        assert!(!denied(
+            "Bash",
+            "cat \"$(git rev-parse --show-toplevel 2>&1)/.security-hook.toml\""
+        ));
+        assert!(!denied("Bash", "cat `pwd 2>&1`/.security-hook.toml"));
         // The repo's example config is not the installed one
         assert!(!denied("Edit", "/home/u/src/aca-safety-net/config.toml"));
         assert!(!denied("Bash", "cat .security-hook.toml"));
