@@ -272,6 +272,13 @@ const GIT_HOOK_DENY_RULES: &[(&str, &str)] = &[
         "Bash",
         r"\bGIT_CONFIG_(GLOBAL|SYSTEM|NOSYSTEM|COUNT|KEY_\d+|VALUE_\d+|PARAMETERS)=",
     ),
+    // The broad one-line rule: a `>` or a write command, then a protected path
+    // later on the line. It also covers shell code the parser can't read
+    // (`python -c "os.system(...)"`, `... | bash`), and runs before parsing.
+    (
+        "Bash",
+        r"(>[^&]|\b(tee|cp|mv|ln|install|rsync|dd|truncate|perl)\b|\bsed\b.*\s-i).*(\.git/(config|hooks)|(~|\$HOME|/Users/[^/\s]+|/home/[^/\s]+)/(\.gitconfig|\.config/git/config))|>(\.git/(config|hooks))",
+    ),
 ];
 
 /// Default deny rules: (tool, pattern, reason)
@@ -301,6 +308,13 @@ const DEFAULT_DENY_RULES: &[(&str, &str, &str)] = &[
             // The config dir as a copy or move destination.
             r#"|(\.config|\})/aca-safety-net/?(\\?["'])*\s*$)"#,
         ),
+        CONFIG_FILE_REASON,
+    ),
+    // The broad one-line rule, which also covers shell code the parser can't
+    // read and runs before parsing.
+    (
+        "Bash",
+        r"(>[^&]|\b(tee|cp|mv|ln|install|rsync|dd|truncate|perl)\b|\bsed\b.*\s-i).*(\.security-hook\.toml|\.config/aca-safety-net/config\.toml)|>(\.security-hook\.toml|\.config/aca-safety-net/config\.toml)",
         CONFIG_FILE_REASON,
     ),
     // Container environment
@@ -1329,6 +1343,26 @@ env_files = false
         // The repo's example config is not the installed one
         assert!(!denied("Edit", "/home/u/src/aca-safety-net/config.toml"));
         assert!(!denied("Bash", "cat .security-hook.toml"));
+    }
+
+    /// The broad one-line write rules are deny patterns, which run before the
+    /// command is parsed, so a slow parse can't delay them past the timeout.
+    #[test]
+    fn test_broad_write_rules_run_before_parsing() {
+        let compiled = Config::default().compile().unwrap();
+        let denied = |text: &str| {
+            compiled
+                .deny_patterns
+                .iter()
+                .any(|(r, re)| r.tool == "Bash" && re.is_match(text))
+        };
+        assert!(denied(
+            "python -c \"import os; os.system('echo x > \\$(realpath .git/config)')\""
+        ));
+        assert!(denied(
+            "ruby -e \"system('echo x > \\$(realpath .security-hook.toml)')\""
+        ));
+        assert!(!denied("cat .git/config"));
     }
 
     #[test]
