@@ -213,7 +213,7 @@ const DEFAULT_READ_COMMANDS: &[&str] = &[
 /// `>&N` duplicates a descriptor and so never reaches a path.
 macro_rules! redirect_target {
     () => {
-        r#">[&|]?\s*("[^"]*"|'[^']*'|\$\([^)]*\)|`[^`]*`|\\.|[^\s;&|<>"'`\\])*(["'][^"']*|\$\([^)]*|`[^`]*)*\\?"#
+        r#">[&|]?\s*(`[^`]*|("[^"]*"|'[^']*'|\$\([^)]*\)|`[^`]*`|\\.|[^\s;&|<>"'`\\)])*(["'][^"']*|\$\([^)]*)*)\\?"#
     };
 }
 
@@ -314,7 +314,9 @@ const DEFAULT_DENY_RULES: &[(&str, &str, &str)] = &[
     // read and runs before parsing.
     (
         "Bash",
-        r"(>[^&]|\b(tee|cp|mv|ln|install|rsync|dd|truncate|perl)\b|\bsed\b.*\s-i).*(\.security-hook\.toml|\.config/aca-safety-net/config\.toml)|>(\.security-hook\.toml|\.config/aca-safety-net/config\.toml)",
+        // `>&N` duplicates a descriptor and writes no file; `>&file` writes
+        // the file, so its one target word is checked.
+        r"(>[^&]|\b(tee|cp|mv|ln|install|rsync|dd|truncate|perl)\b|\bsed\b.*\s-i).*(\.security-hook\.toml|\.config/aca-safety-net/config\.toml)|>(\.security-hook\.toml|\.config/aca-safety-net/config\.toml)|>&\s*[^\s;&|<>)`]*(\.security-hook\.toml|\.config/aca-safety-net/config\.toml)",
         CONFIG_FILE_REASON,
     ),
     // Container environment
@@ -1340,6 +1342,23 @@ env_files = false
         ));
         assert!(denied("Bash", "sed -i '' 's/a/b/' .security-hook.toml"));
         assert!(denied("Bash", "cp /tmp/x .security-hook.toml"));
+        // `>&file` writes stdout and stderr to the file
+        assert!(denied("Bash", "echo x >& .security-hook.toml"));
+        assert!(denied(
+            "Bash",
+            "echo x >&~/.config/aca-safety-net/config.toml"
+        ));
+        // `>&N` duplicates a descriptor and writes no file
+        assert!(!denied("Bash", "ls x 2>&1; ls -l .security-hook.toml"));
+        assert!(!denied(
+            "Bash",
+            "make >&2 && wc -l ~/.config/aca-safety-net/config.toml"
+        ));
+        assert!(!denied(
+            "Bash",
+            "cat \"$(git rev-parse --show-toplevel 2>&1)/.security-hook.toml\""
+        ));
+        assert!(!denied("Bash", "cat `pwd 2>&1`/.security-hook.toml"));
         // The repo's example config is not the installed one
         assert!(!denied("Edit", "/home/u/src/aca-safety-net/config.toml"));
         assert!(!denied("Bash", "cat .security-hook.toml"));
