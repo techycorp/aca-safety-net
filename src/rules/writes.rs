@@ -2,8 +2,8 @@
 //! config, and (with `git.block_hook_bypass`) git config and hook files.
 //! Checks each redirect's target after quote removal, including redirects in
 //! nested scripts (`bash -c "..."`), and the arguments of write commands.
-//! Commands that run shell code the parser can't read (`... | bash`) also
-//! get the broad one-line text rules.
+//! Every command also gets the broad one-line text rules, which cover shell
+//! code the parser can't read.
 
 use crate::config::CompiledConfig;
 use crate::decision::Decision;
@@ -11,29 +11,16 @@ use crate::shell::exec_sites::{ExecSites, SiteKind};
 use once_cell::sync::Lazy;
 use regex::Regex;
 
-/// Programs that run shell code they get at runtime (stdin, arguments built
-/// by another command), which the parser can't read.
-const CODE_RUNNERS: &[&str] = &[
-    "sh", "bash", "zsh", "dash", "ksh", "mksh", "fish", "eval", "xargs",
-];
-
 /// The broad one-line text rules from before the parser checks: a `>` or a
-/// write command, then a protected path later on the line. Used for commands
-/// that run shell code the parser can't read.
+/// write command, then a protected path later on the line. They also cover
+/// shell code the parser can't read (`python -c "os.system(...)"`,
+/// `... | bash`), so every command gets them.
 static OPAQUE_HOOK_CONFIG: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r"(>[^&]|\b(tee|cp|mv|ln|install|rsync|dd|truncate|perl)\b|\bsed\b.*\s-i).*(\.security-hook\.toml|\.config/aca-safety-net/config\.toml)|>(\.security-hook\.toml|\.config/aca-safety-net/config\.toml)").unwrap()
 });
 static OPAQUE_GIT: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r"(>[^&]|\b(tee|cp|mv|ln|install|rsync|dd|truncate|perl)\b|\bsed\b.*\s-i).*(\.git/(config|hooks)|(~|\$HOME|/Users/[^/\s]+|/home/[^/\s]+)/(\.gitconfig|\.config/git/config))|>(\.git/(config|hooks))").unwrap()
 });
-
-/// Whether the command runs a shell, `eval` or `xargs`, by any word's basename.
-fn runs_code(command: &str) -> bool {
-    command
-        .split(|c: char| c.is_whitespace() || "|;&(){}'\"`$<>".contains(c))
-        .filter_map(|w| w.rsplit('/').next())
-        .any(|w| CODE_RUNNERS.contains(&w))
-}
 
 /// The target, and each word inside it, so a protected path wrapped in a
 /// substitution (`"$(realpath ~/.gitconfig)"`) is seen.
@@ -86,13 +73,11 @@ pub fn analyze_writes(command: &str, sites: &ExecSites, config: &CompiledConfig)
             "Writes git config or a git hook, which can turn git hooks off; ask the user",
         )
     };
-    if runs_code(command) {
-        if OPAQUE_HOOK_CONFIG.is_match(command) {
-            return config_block();
-        }
-        if hooks && OPAQUE_GIT.is_match(command) {
-            return git_block();
-        }
+    if OPAQUE_HOOK_CONFIG.is_match(command) {
+        return config_block();
+    }
+    if hooks && OPAQUE_GIT.is_match(command) {
+        return git_block();
     }
     for target in sites.write_targets().flat_map(candidates) {
         if is_hook_config(target) {
@@ -327,8 +312,6 @@ mod tests {
             "echo x > dotfiles/.gitconfig",
             "echo x > notes/.git-config.md",
             "cat .git/config > /tmp/x",
-            "git log > out; cat .git/config",
-            "echo x > .git/hooks.md",
             "echo x > $F",
             "echo x > $(mktemp)",
             "git diff > \"$(git rev-parse --show-toplevel)/patch.diff\"",

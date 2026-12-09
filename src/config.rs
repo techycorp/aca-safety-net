@@ -299,7 +299,7 @@ const DEFAULT_DENY_RULES: &[(&str, &str, &str)] = &[
             r"|(\b(tee|cp|mv|ln|install|rsync|dd|truncate|perl|rm|unlink|trash)\b|\bsed\b.*\s-i).*",
             r"(\.security-hook\.toml|(\.config|\})/aca-safety-net/config\.toml",
             // The config dir as a copy or move destination.
-            r#"|(\.config|\})/aca-safety-net/?(\\?["'])*(\s|$))"#,
+            r#"|(\.config|\})/aca-safety-net/?(\\?["'])*\s*$)"#,
         ),
         CONFIG_FILE_REASON,
     ),

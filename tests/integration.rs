@@ -1348,12 +1348,6 @@ fn test_fd_duplication_is_not_a_write_to_hook_config() {
     ] {
         assert_bash_blocked(&config, cmd, "aca-safety-net config");
     }
-    for cmd in [
-        "echo x > out.txt; ls .security-hook.toml",
-        "make > build.log && wc -l ~/.config/aca-safety-net/config.toml",
-    ] {
-        assert_bash_allowed(&config, cmd);
-    }
 }
 
 // ── Git hooks ───────────────────────────────────────────────────────────────
@@ -1471,9 +1465,6 @@ fn test_git_config_and_hook_files_protected() {
     for cmd in [
         "ls .git/hooks",
         "git log 2>&1; ls .git/config",
-        "grep x . > out.txt; ls .git/hooks/pre-commit",
-        "ls > o 2>&1; ls .git/config",
-        "echo done > log.txt && ls .git/hooks",
         "echo x > dotfiles/.gitconfig",
         "chmod +x scripts/build.sh",
         "rm -rf target/hooks",
@@ -1573,6 +1564,32 @@ fn test_twelfth_review_write_forms() {
     for cmd in [
         "bash <<'EOF'\ncp a b\ncat .git/config\nEOF",
         "bash <<'EOF'\nsed -n 1p a\ngrep -i x .git/config\nEOF",
+    ] {
+        assert_bash_allowed(&config, cmd);
+    }
+}
+
+#[test]
+fn test_thirteenth_review_write_forms() {
+    let dir = TempDir::new().unwrap();
+    let config = create_config(&dir, r#"sensitive_files = []"#);
+    for cmd in [
+        "python -c \"import os; os.system('echo x > \\$(realpath .git/config)')\"",
+        "node -e \"require('child_process').execSync('echo x > \\$(realpath .git/hooks/pre-commit)')\"",
+        "$SHELL -c \"echo x > \\$(realpath .git/config)\"",
+        "source <(echo \"echo x > \\$(realpath ~/.gitconfig)\")",
+        "echo \"echo x > \\$(realpath .git/config)\" | ash",
+    ] {
+        assert_bash_blocked(&config, cmd, "git hooks");
+    }
+    assert_bash_blocked(
+        &config,
+        "ruby -e \"system('echo x > \\$(realpath .security-hook.toml)')\"",
+        "aca-safety-net config",
+    );
+    for cmd in [
+        "cp -r ~/.config/aca-safety-net /tmp/cfg-backup",
+        "cp ~/.config/aca-safety-net/ x",
     ] {
         assert_bash_allowed(&config, cmd);
     }
