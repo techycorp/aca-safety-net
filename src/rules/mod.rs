@@ -22,6 +22,7 @@ mod shadowenv;
 mod ssh;
 mod tool_gate;
 mod uv;
+mod writes;
 
 pub use aws::analyze_aws;
 pub use azure::analyze_azure;
@@ -43,6 +44,7 @@ pub use sensitive_files::{check_git_add_sensitive, check_sensitive_path, check_s
 pub use shadowenv::analyze_shadowenv_raw;
 pub use ssh::{check_ssh_bash_write, check_ssh_write};
 pub use uv::analyze_uv;
+pub use writes::analyze_writes;
 
 use crate::config::CompiledConfig;
 use crate::decision::Decision;
@@ -59,7 +61,7 @@ pub fn analyze_command(command: &str, config: &CompiledConfig, cwd: Option<&str>
 
     // mise must run before env: both block `mise env`, and we want the more
     // specific tool-name reason rather than the generic env one.
-    let checks: [&dyn Fn() -> Decision; 17] = [
+    let checks: [&dyn Fn() -> Decision; 18] = [
         &|| analyze_kubectl(&sites),
         &|| analyze_gcloud(&sites),
         &|| analyze_aws(&sites),
@@ -73,6 +75,7 @@ pub fn analyze_command(command: &str, config: &CompiledConfig, cwd: Option<&str>
         &|| analyze_env_raw(&sites),
         &|| analyze_uv(&sites),
         &|| analyze_pipenv(&sites),
+        &|| analyze_writes(&sites, config),
         &|| analyze_git(&sites, config),
         &|| analyze_rm(&sites, config, cwd),
         &|| analyze_find(&sites),

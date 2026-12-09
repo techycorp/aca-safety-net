@@ -206,6 +206,24 @@ const DEFAULT_READ_COMMANDS: &[&str] = &[
     "hexdump", "bat", "view",
 ];
 
+/// A redirect (`>`, `>>`, `>|`, `&>`, `>&`) and the start of its target word,
+/// up to where a protected path may begin: plain characters, quoted
+/// strings, `$(...)` and backtick substitutions, escaped characters, and an
+/// unclosed quote or substitution the path sits in.
+/// `>&N` duplicates a descriptor and so never reaches a path.
+macro_rules! redirect_target {
+    () => {
+        r#">[&|]?\s*(`[^`]*|("[^"]*"|'[^']*'|\$\([^)]*\)|`[^`]*`|\\.|[^\s;&|<>"'`\\)])*(["'][^"']*|\$\([^)]*)*)\\?"#
+    };
+}
+
+/// The user's global git config in their home dir, quotes allowed around the dir.
+macro_rules! home_git_config {
+    () => {
+        r#"(~|\$HOME|\$\{HOME\}|/Users/[^/\s"']+|/home/[^/\s"']+)["']?/["']?(\.gitconfig|\.config/git/config)\b"#
+    };
+}
+
 const GIT_HOOK_REASON: &str = "Can turn git hooks off; ask the user to change git config or hooks";
 
 /// Writes and environment overrides that can change which git hooks run:
@@ -231,11 +249,35 @@ const GIT_HOOK_DENY_RULES: &[(&str, &str)] = &[
     ),
     (
         "Bash",
-        r"(>[^&]|\b(tee|cp|mv|ln|install|rsync|dd|truncate|perl)\b|\bsed\b.*\s-i).*(\.git/(config|hooks)|(~|\$HOME|/Users/[^/\s]+|/home/[^/\s]+)/(\.gitconfig|\.config/git/config))|>(\.git/(config|hooks))",
+        concat!(
+            redirect_target!(),
+            r#"(\.git/([^\s;&|<>'"]+/)?(config|hooks)\b"#,
+            r#"|git\s+rev-parse\s+--git-(dir|common-dir)\s*\)["']?/(config|hooks)\b"#,
+            r"|git\s+rev-parse\s+--git-path\s+(config|hooks)\b)",
+            "|",
+            redirect_target!(),
+            home_git_config!(),
+            r"|(\b(tee|cp|mv|ln|install|rsync|dd|truncate|perl)\b|\bsed\b.*\s-i).*",
+            r#"(\.git/(config|hooks)"#,
+            r#"|git\s+rev-parse\s+--git-(dir|common-dir)\s*\)["']?/(config|hooks)\b"#,
+            r"|git\s+rev-parse\s+--git-path\s+(config|hooks)\b|",
+            home_git_config!(),
+            ")",
+            // A .gitconfig copied or moved into the home dir itself.
+            r"|\b(cp|mv|ln|install|rsync)\b.*\.gitconfig\b.*\s",
+            r#"(\\?["'])?(~|\$HOME|\$\{HOME\}|/Users/[^/\s"'\\]+|/home/[^/\s"'\\]+)/?(\\?["'])*(\s|$)"#,
+        ),
     ),
     (
         "Bash",
         r"\bGIT_CONFIG_(GLOBAL|SYSTEM|NOSYSTEM|COUNT|KEY_\d+|VALUE_\d+|PARAMETERS)=",
+    ),
+    // The broad one-line rule: a `>` or a write command, then a protected path
+    // later on the line. It also covers shell code the parser can't read
+    // (`python -c "os.system(...)"`, `... | bash`), and runs before parsing.
+    (
+        "Bash",
+        r"(>[^&]|\b(tee|cp|mv|ln|install|rsync|dd|truncate|perl)\b|\bsed\b.*\s-i).*(\.git/(config|hooks)|(~|\$HOME|/Users/[^/\s]+|/home/[^/\s]+)/(\.gitconfig|\.config/git/config))|>(\.git/(config|hooks))",
     ),
 ];
 
@@ -254,6 +296,22 @@ const DEFAULT_DENY_RULES: &[(&str, &str, &str)] = &[
     // Self-protection: agents must not rewrite the hook's own config
     ("Edit", CONFIG_FILE_PATH_RE, CONFIG_FILE_REASON),
     ("Write", CONFIG_FILE_PATH_RE, CONFIG_FILE_REASON),
+    (
+        "Bash",
+        // A redirect whose target is the config, or a writing command in the
+        // same segment. `>&N` duplicates a descriptor and writes no file.
+        concat!(
+            redirect_target!(),
+            r"(\.security-hook\.toml|(\.config|\})/aca-safety-net/config\.toml)",
+            r"|(\b(tee|cp|mv|ln|install|rsync|dd|truncate|perl|rm|unlink|trash)\b|\bsed\b.*\s-i).*",
+            r"(\.security-hook\.toml|(\.config|\})/aca-safety-net/config\.toml",
+            // The config dir as a copy or move destination.
+            r#"|(\.config|\})/aca-safety-net/?(\\?["'])*\s*$)"#,
+        ),
+        CONFIG_FILE_REASON,
+    ),
+    // The broad one-line rule, which also covers shell code the parser can't
+    // read and runs before parsing.
     (
         "Bash",
         // `>&N` duplicates a descriptor and writes no file; `>&file` writes
@@ -1304,6 +1362,26 @@ env_files = false
         // The repo's example config is not the installed one
         assert!(!denied("Edit", "/home/u/src/aca-safety-net/config.toml"));
         assert!(!denied("Bash", "cat .security-hook.toml"));
+    }
+
+    /// The broad one-line write rules are deny patterns, which run before the
+    /// command is parsed, so a slow parse can't delay them past the timeout.
+    #[test]
+    fn test_broad_write_rules_run_before_parsing() {
+        let compiled = Config::default().compile().unwrap();
+        let denied = |text: &str| {
+            compiled
+                .deny_patterns
+                .iter()
+                .any(|(r, re)| r.tool == "Bash" && re.is_match(text))
+        };
+        assert!(denied(
+            "python -c \"import os; os.system('echo x > \\$(realpath .git/config)')\""
+        ));
+        assert!(denied(
+            "ruby -e \"system('echo x > \\$(realpath .security-hook.toml)')\""
+        ));
+        assert!(!denied("cat .git/config"));
     }
 
     #[test]

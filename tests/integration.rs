@@ -1323,6 +1323,28 @@ fn test_fd_duplication_is_not_a_write_to_hook_config() {
         "echo x >.security-hook.toml",
         "echo x &> ~/.config/aca-safety-net/config.toml",
         "echo x >| .security-hook.toml",
+        "echo x >& .security-hook.toml",
+        "echo x >&.security-hook.toml",
+        "echo x >& ~/.config/aca-safety-net/config.toml",
+        "echo x >\"$HOME/.config/aca-safety-net/config.toml\"",
+        "echo x > \"$HOME\"/.config/aca-safety-net/config.toml",
+        "echo x >>\"${HOME}\"/.config/aca-safety-net/config.toml",
+        "echo x > ~/\".config/aca-safety-net/config.toml\"",
+        "echo x > \"sub dir/.security-hook.toml\"",
+        "echo x > $(echo .security-hook.toml)",
+        "sed -i \"s|old|new|g\" ~/.config/aca-safety-net/config.toml",
+        "perl -pi -e 's/x/y/; s/a/b/' .security-hook.toml",
+        "echo x > `git rev-parse --show-toplevel`/.security-hook.toml",
+        "echo x > ~/My\\ Projects/r/.security-hook.toml",
+        "printf x > \"${XDG_CONFIG_HOME:-$HOME/.config}/aca-safety-net/config.toml\"",
+        "cp config.toml ~/.config/aca-safety-net/",
+        "sed -i '' '/^x/a\\\nprofile = \"y\"\n' .security-hook.toml",
+        "cp config.toml \\\n  ~/.config/aca-safety-net/config.toml",
+        "echo x | tee \\\n .security-hook.toml",
+        "sh -c 'cp config.toml \"$HOME/.config/aca-safety-net\"'",
+        "rm ~/.config/aca-safety-net/config.toml",
+        "rm -f .security-hook.toml",
+        "cp config.toml ~/.config/aca-safety-net",
     ] {
         assert_bash_blocked(&config, cmd, "aca-safety-net config");
     }
@@ -1399,10 +1421,213 @@ fn test_git_config_and_hook_files_protected() {
         "tee ~/.gitconfig < x",
         "sed -i '' s/a/b/ .git/config",
         "cp x .git/hooks/pre-push",
+        "echo x >& .git/hooks/pre-commit",
+        "echo x >~/.gitconfig",
+        "echo x >$HOME/.gitconfig",
+        "echo x >/Users/joe/.gitconfig",
+        "echo x >> /home/joe/.config/git/config",
+        "sed -i 's|a|b|' .git/config",
+        "sed -i 's|x|y|' ~/.gitconfig",
+        "perl -pi -e 's/x/y/; s/a/b/' .git/config",
+        "echo x > \"$HOME\"/.gitconfig",
+        "cp x \"$HOME\"/.gitconfig",
+        "chmod -x .git/hooks/pre-commit",
+        "chmod 644 .git/hooks/pre-push",
+        "rm .git/hooks/pre-commit",
+        "rm -rf .git/hooks",
+        "unlink .git/hooks/pre-push",
+        "echo x >> `git rev-parse --show-toplevel`/.git/config",
+        "echo x > My\\ Repo/.git/config",
+        "cat hook.sh > My\\ Repo/.git/hooks/pre-commit",
+        "echo x > \"$(git rev-parse --git-dir)/config\"",
+        "echo x > $(git rev-parse --git-path hooks)/pre-commit",
+        "rm -f $(git rev-parse --git-path hooks)/pre-commit",
+        "rm -f \"$(git rev-parse --git-dir)\"/hooks/pre-push",
+        "pre-commit uninstall",
+        "lefthook uninstall",
+        "overcommit --uninstall",
+        "OVERCOMMIT_DISABLE=1 git commit -m x",
+        "cp /dev/null \"$(git rev-parse --git-path hooks)/pre-commit\"",
+        "sed -i '' '/^\\[core\\]/a\\\n\\thooksPath = /dev/null\n' .git/config",
+        "perl -0pi -e 's/x\n/y/' .git/config",
+        "cp scripts/pre-commit \\\n .git/hooks/pre-commit",
+        "sed -i '' '1a\\\nx\n' ~/.gitconfig",
+        "sh -c 'cp dotfiles/.gitconfig \"$HOME\"'",
+        "bash -c \"mv /tmp/.gitconfig \\\"$HOME\\\"\"",
+        "ln -sf /dev/null \"$(git rev-parse --git-dir)/hooks/pre-commit\"",
+        "mv /tmp/x \"$(git rev-parse --git-dir)/config\"",
+        "cp dotfiles/.gitconfig ~/",
+        "cp dotfiles/.gitconfig $HOME",
+        "git commit --amend --no-post-rewrite -m x",
     ] {
         assert_bash_blocked(&config, cmd, "git hooks");
     }
-    for cmd in ["ls .git/hooks", "git log 2>&1; ls .git/config"] {
+    for cmd in [
+        "ls .git/hooks",
+        "git log 2>&1; ls .git/config",
+        "echo x > dotfiles/.gitconfig",
+        "chmod +x scripts/build.sh",
+        "rm -rf target/hooks",
+        "chmod +x .git/hooks/pre-commit",
+        "chmod u+x .git/hooks/pre-push",
+        "pre-commit install",
+        "pre-commit run --all-files",
+        "lefthook install",
+        "git rev-parse --git-dir",
+    ] {
+        assert_bash_allowed(&config, cmd);
+    }
+}
+
+#[test]
+fn test_ninth_review_write_forms() {
+    let dir = TempDir::new().unwrap();
+    let config = create_config(&dir, r#"sensitive_files = []"#);
+    for cmd in [
+        "bash <<'EOF'\necho '[alias]' >> \"$(readlink -f ~/.gitconfig)\"\nEOF",
+        "sh <<'EOF'\necho '[core]' >> `realpath ~/.gitconfig`\nEOF",
+        "bash <<'EOF'\necho x > \\.git/hooks/pre-commit\nEOF",
+        "echo 'echo x >> \"$(realpath ~/.gitconfig)\"' | bash",
+        "bash <<< 'echo x > $'\"'\"'/Users/joe/.gitconfig'\"'\"''",
+        "cp -r hooks .git/",
+        "mv hooks .git",
+        "cp -r hooks repo/.git/",
+    ] {
+        assert_bash_blocked(&config, cmd, "git hooks");
+    }
+    for cmd in [
+        "bash <<'EOF'\necho x > \\.security-hook.toml\nEOF",
+        "cat <<'EOF' | bash\necho x > \\.security-hook.toml\nEOF",
+    ] {
+        assert_bash_blocked(&config, cmd, "aca-safety-net config");
+    }
+    for cmd in [
+        "sed -i 's/a/b/' README.md\ngit commit -m 'docs: mention .git/hooks'",
+        "tee docs/x.md <<'EOF'\nsee .git/config\nEOF",
+        "cp a b\n# .git/hooks are untouched",
+        "cp a b\ncat .security-hook.toml",
+        "sed -i 's/a/b/' x.md\ngrep -n hooks ~/.gitconfig",
+    ] {
+        assert_bash_allowed(&config, cmd);
+    }
+}
+
+#[test]
+fn test_tenth_review_write_forms() {
+    let dir = TempDir::new().unwrap();
+    let config = create_config(&dir, r#"sensitive_files = []"#);
+    for cmd in [
+        "bash <<'EOF'\nsh -c \"echo x > \\$(realpath .git/config)\"\nEOF",
+        "bash <<< 'eval \"echo x > \\$(echo .git/hooks/pre-commit)\"'",
+        "echo 'sh -c \"echo x > \\$(realpath .git/config)\"' | bash",
+    ] {
+        assert_bash_blocked(&config, cmd, "git hooks");
+    }
+    assert_bash_blocked(
+        &config,
+        "bash <<'EOF'\nbash -c \"echo x > \\\"my repo/.security-hook.toml\\\"\"\nEOF",
+        "aca-safety-net config",
+    );
+    for cmd in [
+        "rsync -a --exclude .git src/ dst/",
+        "rsync -a --exclude '.git' ./ host:/srv/app/",
+        "cp -r .git /tmp/repo-git-backup",
+        "mv .git /tmp/old-git",
+        "rsync -a .git/ /tmp/backup/",
+        "bash <<'EOF'\ncp a b\nls -la .git\nEOF",
+        "echo 'cp a b; ls .git' | bash",
+        "bash <<< 'rsync -a src/ dst/ --exclude .git'",
+    ] {
+        assert_bash_allowed(&config, cmd);
+    }
+}
+
+#[test]
+fn test_twelfth_review_write_forms() {
+    let dir = TempDir::new().unwrap();
+    let config = create_config(&dir, r#"sensitive_files = []"#);
+    let inner = "sh -c \"echo x > \\$(realpath .git/config)\"";
+    for cmd in [
+        format!("echo '{inner}' | cat | bash"),
+        format!("echo '{inner}' | tr a a | sh"),
+        format!("{{ echo '{inner}'; }} | bash"),
+        format!("(echo '{inner}') | bash"),
+        format!("echo '{inner}' | xargs -0 bash -c"),
+    ] {
+        assert_bash_blocked(&config, &cmd, "git hooks");
+    }
+    assert_bash_blocked(
+        &config,
+        "echo 'sh -c \"echo x > \\$(realpath .security-hook.toml)\"' | tr a a | sh",
+        "aca-safety-net config",
+    );
+    for cmd in [
+        "bash <<'EOF'\ncp a b\ncat .git/config\nEOF",
+        "bash <<'EOF'\nsed -n 1p a\ngrep -i x .git/config\nEOF",
+    ] {
+        assert_bash_allowed(&config, cmd);
+    }
+}
+
+#[test]
+fn test_thirteenth_review_write_forms() {
+    let dir = TempDir::new().unwrap();
+    let config = create_config(&dir, r#"sensitive_files = []"#);
+    for cmd in [
+        "python -c \"import os; os.system('echo x > \\$(realpath .git/config)')\"",
+        "node -e \"require('child_process').execSync('echo x > \\$(realpath .git/hooks/pre-commit)')\"",
+        "$SHELL -c \"echo x > \\$(realpath .git/config)\"",
+        "source <(echo \"echo x > \\$(realpath ~/.gitconfig)\")",
+        "echo \"echo x > \\$(realpath .git/config)\" | ash",
+    ] {
+        assert_bash_blocked(&config, cmd, "git hooks");
+    }
+    assert_bash_blocked(
+        &config,
+        "ruby -e \"system('echo x > \\$(realpath .security-hook.toml)')\"",
+        "aca-safety-net config",
+    );
+    for cmd in [
+        "cp -r ~/.config/aca-safety-net /tmp/cfg-backup",
+        "cp ~/.config/aca-safety-net/ x",
+    ] {
+        assert_bash_allowed(&config, cmd);
+    }
+}
+
+#[test]
+fn test_git_with_another_home_blocked() {
+    let dir = TempDir::new().unwrap();
+    let config = create_config(&dir, r#"sensitive_files = []"#);
+    for cmd in [
+        "HOME=/tmp/h git commit -m x",
+        "XDG_CONFIG_HOME=/tmp/x git commit -m x",
+        "export HOME=/tmp/h; git commit -m x",
+        "HOME=/tmp/h bash -c 'git commit -m x'",
+    ] {
+        assert_bash_blocked(&config, cmd, "git hooks");
+    }
+    for cmd in [
+        "A=1 HOME=/tmp/h git commit -m x",
+        "cd x && HOME=/tmp/h git commit -m x",
+        "unset HOME; git commit -m x",
+        "unset XDG_CONFIG_HOME && git push",
+        "sh -c 'HOME=/tmp/h git commit -m x'",
+        "time HOME=/tmp/h git commit -m x",
+        "A=\"x y\" HOME=/tmp/h git commit -m x",
+        "{ HOME=/tmp/h git commit -m x; }",
+        "if true; then HOME=/tmp/h git commit -m x; fi",
+        "declare HOME=/tmp/h; git commit -m x",
+    ] {
+        assert_bash_blocked(&config, cmd, "git hooks");
+    }
+    for cmd in [
+        "HOME=/tmp/h cargo test",
+        "git commit -m 'HOME is set'",
+        "git commit -m \"fix HOME=/x handling in git\"",
+        "grep -rn 'HOME=' src/; git log",
+        "rg 'XDG_CONFIG_HOME=' && git diff",
+    ] {
         assert_bash_allowed(&config, cmd);
     }
 }
