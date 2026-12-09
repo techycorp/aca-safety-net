@@ -1328,6 +1328,85 @@ fn test_fd_duplication_is_not_a_write_to_hook_config() {
     }
 }
 
+// ── Git hooks ───────────────────────────────────────────────────────────────
+
+#[test]
+fn test_git_config_env_overrides_blocked() {
+    let dir = TempDir::new().unwrap();
+    let config = create_config(&dir, r#"sensitive_files = []"#);
+    for cmd in [
+        "GIT_CONFIG_GLOBAL=/dev/null git commit -m x",
+        "GIT_CONFIG_SYSTEM=/dev/null git commit -m x",
+        "GIT_CONFIG_NOSYSTEM=1 git commit -m x",
+        "export GIT_CONFIG_COUNT=1",
+        "GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/x git push",
+        "GIT_CONFIG_PARAMETERS=\"'core.hookspath'='/x'\" git commit -m x",
+    ] {
+        assert_bash_blocked(&config, cmd, "git hooks");
+    }
+    for cmd in ["git commit -m x", "GIT_AUTHOR_NAME=x git commit -m y"] {
+        assert_bash_allowed(&config, cmd);
+    }
+}
+
+#[test]
+fn test_git_config_and_hook_files_protected() {
+    let dir = TempDir::new().unwrap();
+    let config = create_config(&dir, r#"sensitive_files = []"#);
+    let edit = |path: &str| {
+        hook_json(
+            "Edit",
+            serde_json::json!({"file_path": path, "old_string": "a", "new_string": "b"}),
+            None,
+        )
+    };
+    let write = |path: &str| {
+        hook_json(
+            "Write",
+            serde_json::json!({"file_path": path, "content": "x"}),
+            None,
+        )
+    };
+    for path in [
+        "/repo/.git/config",
+        "/repo/.git/hooks/pre-commit",
+        "/repo/.git/worktrees/w/config.worktree",
+        "/Users/u/.gitconfig",
+        "/home/u/.config/git/config",
+        "~/.gitconfig",
+    ] {
+        for input in [edit(path), write(path)] {
+            cmd_with_config(&config)
+                .write_stdin(input)
+                .assert()
+                .code(2)
+                .stderr(predicate::str::contains("git hooks"));
+        }
+    }
+    for path in [
+        "/repo/.gitignore",
+        "/repo/.github/workflows/ci.yml",
+        "/repo/src/git/config.rs",
+        "/Users/u/src/dotfiles/.gitconfig",
+    ] {
+        cmd_with_config(&config)
+            .write_stdin(edit(path))
+            .assert()
+            .success();
+    }
+    for cmd in [
+        "echo '[core]' >> .git/config",
+        "tee ~/.gitconfig < x",
+        "sed -i '' s/a/b/ .git/config",
+        "cp x .git/hooks/pre-push",
+    ] {
+        assert_bash_blocked(&config, cmd, "git hooks");
+    }
+    for cmd in ["ls .git/hooks", "git log 2>&1; ls .git/config"] {
+        assert_bash_allowed(&config, cmd);
+    }
+}
+
 // ── SSH keys ────────────────────────────────────────────────────────────────
 
 fn assert_bash_blocked(config: &std::path::Path, cmd: &str, expect: &str) {

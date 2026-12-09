@@ -42,6 +42,13 @@ sensitive_files = []
 # tool blocks. Explicit [sensitive_groups] / [tools] entries override it.
 # profile = "secretless"
 
+# Agents may not skip git hooks: --no-verify (and commit/am -n), git -c or
+# --config-env overrides of core.hooksPath or hook.*, git config changes to
+# them, GIT_CONFIG_* variables, and writes to .git/config, .git/hooks or the
+# global git config. On by default.
+# [git]
+# block_hook_bypass = false
+
 # Enable paranoid mode (blocks ANY mention of sensitive files)
 # [paranoid]
 # enabled = true

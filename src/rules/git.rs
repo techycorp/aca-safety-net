@@ -6,7 +6,8 @@ use crate::shell::exec_sites::ExecSites;
 
 /// Subcommands with checks, for the `<unknown-cmd> ... git sub` heuristic.
 const SUBCOMMANDS: &[&str] = &[
-    "checkout", "reset", "push", "branch", "stash", "clean", "add",
+    "checkout", "reset", "push", "branch", "stash", "clean", "add", "commit", "merge", "pull",
+    "rebase", "am", "config",
 ];
 
 /// Global options before the subcommand that take a separate value.
@@ -35,13 +36,28 @@ pub fn analyze_git(sites: &ExecSites, config: &CompiledConfig) -> Decision {
 /// `words` are the arguments after `git`.
 fn analyze_git_words(words: &[&str], config: &CompiledConfig) -> Decision {
     let mut i = 0;
+    let mut overrides = Vec::new();
     while let Some(w) = words.get(i).filter(|w| w.starts_with('-')) {
+        if matches!(*w, "-c" | "--config-env") {
+            overrides.extend(words.get(i + 1).copied());
+        } else if let Some(v) = w.strip_prefix("--config-env=") {
+            overrides.push(v);
+        }
         i += if GLOBAL_VALUE_FLAGS.contains(w) { 2 } else { 1 };
     }
-    let Some(&subcommand) = words.get(i) else {
+    let subcommand = words.get(i).copied();
+    let args = words.get(i + 1..).unwrap_or_default();
+
+    if config.raw.git.block_hook_bypass {
+        let decision = hook_bypass(&overrides, subcommand, args);
+        if decision.is_blocked() {
+            return decision;
+        }
+    }
+
+    let Some(subcommand) = subcommand else {
         return Decision::allow();
     };
-    let args = &words[i + 1..];
 
     if subcommand != "add" && !config.raw.git.block_destructive {
         return Decision::allow();
@@ -57,6 +73,136 @@ fn analyze_git_words(words: &[&str], config: &CompiledConfig) -> Decision {
         "add" => analyze_git_add(args, config),
         _ => Decision::allow(),
     }
+}
+
+const HOOK_BYPASS_RULE: &str = "git.hook_bypass";
+
+/// Whether a `key=value` config override, or a bare key, sets a key that
+/// decides which git hooks run.
+fn is_hooks_key(kv: &str) -> bool {
+    let key = kv.split('=').next().unwrap_or(kv).to_lowercase();
+    key == "core.hookspath" || key.starts_with("hook.")
+}
+
+/// `--no-verify`, or an abbreviation of it. Where an abbreviation is
+/// ambiguous git refuses it, so blocking it too costs nothing; `git am`
+/// takes `--no-v`.
+fn is_no_verify(arg: &str) -> bool {
+    arg.len() >= "--no-v".len() && "--no-verify".starts_with(arg)
+}
+
+/// Whether a short-option cluster turns on `flag` before any option in
+/// `takes_value`, whose value is the rest of the cluster or the next word.
+fn short_flag(args: &[&str], flag: char, takes_value: &str) -> bool {
+    let mut skip_next = false;
+    for a in args {
+        if std::mem::take(&mut skip_next) {
+            continue;
+        }
+        if *a == "--" {
+            return false;
+        }
+        let Some(cluster) = a.strip_prefix('-').filter(|c| !c.starts_with('-')) else {
+            continue;
+        };
+        for (j, c) in cluster.char_indices() {
+            if c == flag {
+                return true;
+            }
+            if takes_value.contains(c) {
+                skip_next = j + c.len_utf8() == cluster.len();
+                break;
+            }
+        }
+    }
+    false
+}
+
+/// Blocks git invocations that skip hooks: `--no-verify` (and `-n` where it
+/// means that), `-c`/`--config-env` overrides of the hooks path or hook
+/// definitions, and `git config` changes to them.
+fn hook_bypass(overrides: &[&str], subcommand: Option<&str>, args: &[&str]) -> Decision {
+    if let Some(kv) = overrides.iter().find(|kv| is_hooks_key(kv)) {
+        return Decision::block(
+            HOOK_BYPASS_RULE,
+            format!("git -c {kv} overrides which git hooks run; let the hooks run"),
+        );
+    }
+    let Some(sub) = subcommand else {
+        return Decision::allow();
+    };
+    let skips = match sub {
+        "commit" => args.iter().any(|a| is_no_verify(a)) || short_flag(args, 'n', "mFcCtuS"),
+        "am" => args.iter().any(|a| is_no_verify(a)) || short_flag(args, 'n', "CpS"),
+        "push" | "merge" | "pull" | "rebase" => args.iter().any(|a| is_no_verify(a)),
+        "config" => return config_hook_change(args),
+        _ => false,
+    };
+    if skips {
+        return Decision::block(
+            HOOK_BYPASS_RULE,
+            format!(
+                "git {sub} --no-verify skips git hooks; let the hooks run and fix what they report"
+            ),
+        );
+    }
+    Decision::allow()
+}
+
+const CONFIG_READS: &[&str] = &[
+    "--get",
+    "--get-all",
+    "--get-regexp",
+    "--get-urlmatch",
+    "--list",
+    "-l",
+    "get",
+    "list",
+];
+
+const CONFIG_WRITES: &[&str] = &[
+    "--unset",
+    "--unset-all",
+    "--add",
+    "--replace-all",
+    "--remove-section",
+    "--rename-section",
+    "set",
+    "unset",
+    "remove-section",
+    "rename-section",
+];
+
+/// `git config` that changes the hooks path or hook definitions, removes or
+/// renames their section, or opens the config in an editor.
+fn config_hook_change(args: &[&str]) -> Decision {
+    let block = |what: &str| {
+        Decision::block(
+            HOOK_BYPASS_RULE,
+            format!("git config {what} can turn git hooks off; ask the user to change it"),
+        )
+    };
+    if args.iter().any(|a| matches!(*a, "-e" | "--edit" | "edit")) {
+        return block("--edit");
+    }
+    let section_op = args.iter().any(|a| a.contains("-section"));
+    if section_op
+        && args.iter().any(|a| {
+            let a = a.to_lowercase();
+            a == "core" || a == "hook" || a.starts_with("hook.")
+        })
+    {
+        return block("on the core or hook section");
+    }
+    let Some(pos) = args.iter().position(|a| is_hooks_key(a)) else {
+        return Decision::allow();
+    };
+    let read = args.iter().any(|a| CONFIG_READS.contains(a))
+        || (pos + 1 == args.len() && !args.iter().any(|a| CONFIG_WRITES.contains(a)));
+    if read {
+        return Decision::allow();
+    }
+    block(args[pos])
 }
 
 /// Whether a short option `-c` is given, alone or in a cluster like `-fd`.
@@ -257,6 +403,7 @@ mod tests {
                 block_add_sensitive: true,
                 force_push_allowed_branches: vec!["feature-test".to_string()],
                 allow_branch_force_delete: false,
+                block_hook_bypass: true,
             },
             ..Default::default()
         }
@@ -391,5 +538,86 @@ mod tests {
                 "{cmd}"
             );
         }
+    }
+
+    // ── Skipping git hooks ──────────────────────────────────────────────────
+
+    fn hook_bypass(cmd: &str) -> bool {
+        let d = analyze_git(&ExecSites::parse(cmd), &test_config());
+        d.block_info().is_some_and(|b| b.rule == "git.hook_bypass")
+    }
+
+    #[test]
+    fn test_hook_skipping_flags_blocked() {
+        for cmd in [
+            "git commit --no-verify -m x",
+            "git commit -n -m x",
+            "git commit -anm x",
+            "git commit --no-veri -m x",
+            "git push --no-verify origin feature",
+            "git push --no-verify",
+            "git merge --no-verify feature",
+            "git pull --no-verify",
+            "git rebase --no-verify main",
+            "git am -n patch.mbox",
+            "git am --no-verify patch.mbox",
+            "git am --no-v patch.mbox",
+            "git -C repo commit --no-verify -m x",
+            "G=git; $G commit -n -m x",
+            "bash -c 'git commit --no-verify -m x'",
+        ] {
+            assert!(hook_bypass(cmd), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn test_hook_config_overrides_blocked() {
+        for cmd in [
+            "git -c core.hooksPath=/dev/null commit -m x",
+            "git -c core.hookspath= push",
+            "git -c CORE.HOOKSPATH=x commit -m x",
+            "git -c hook.lint.command=true commit -m x",
+            "git --config-env=core.hooksPath=EMPTY commit -m x",
+            "git --config-env core.hooksPath=EMPTY commit -m x",
+            "git config core.hooksPath /tmp/none",
+            "git config --global core.hooksPath /tmp/none",
+            "git config --unset core.hooksPath",
+            "git config --global --unset-all core.hooksPath",
+            "git config set core.hooksPath /tmp/none",
+            "git config unset --global core.hooksPath",
+            "git config hook.lint.command true",
+        ] {
+            assert!(hook_bypass(cmd), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn test_hook_respecting_commands_allowed() {
+        for cmd in [
+            "git commit -m 'skip with --no-verify? no'",
+            "git commit -mn",
+            "git commit -v -m x",
+            "git push -n origin feature",
+            "git push --dry-run origin feature",
+            "git merge --no-verify-signatures feature",
+            "git config core.hooksPath",
+            "git config --get core.hooksPath",
+            "git config get core.hooksPath",
+            "git config --list",
+            "git config user.name x",
+            "git -c user.name=x commit -m y",
+            "git log -n 3",
+        ] {
+            assert!(!hook_bypass(cmd), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn test_hook_bypass_check_can_be_turned_off() {
+        let mut config = Config::default();
+        config.git.block_hook_bypass = false;
+        let config = config.compile().unwrap();
+        let d = analyze_git(&ExecSites::parse("git commit -n -m x"), &config);
+        assert!(!d.is_blocked());
     }
 }
