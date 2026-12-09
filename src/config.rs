@@ -206,6 +206,23 @@ const DEFAULT_READ_COMMANDS: &[&str] = &[
     "hexdump", "bat", "view",
 ];
 
+/// A redirect (`>`, `>>`, `>|`, `&>`, `>&`) and the start of its target word,
+/// up to where a protected path may begin: plain characters, quoted
+/// strings, `$(...)`, and an unclosed quote or substitution the path sits in.
+/// `>&N` duplicates a descriptor and so never reaches a path.
+macro_rules! redirect_target {
+    () => {
+        r#">[&|]?\s*("[^"]*"|'[^']*'|\$\([^)]*\)|[^\s;&|<>"'])*(["'][^"']*|\$\([^)]*)?"#
+    };
+}
+
+/// The user's global git config in their home dir, quotes allowed around the dir.
+macro_rules! home_git_config {
+    () => {
+        r#"(~|\$HOME|\$\{HOME\}|/Users/[^/\s"']+|/home/[^/\s"']+)["']?/["']?(\.gitconfig|\.config/git/config)\b"#
+    };
+}
+
 const GIT_HOOK_REASON: &str = "Can turn git hooks off; ask the user to change git config or hooks";
 
 /// Writes and environment overrides that can change which git hooks run:
@@ -232,9 +249,14 @@ const GIT_HOOK_DENY_RULES: &[(&str, &str)] = &[
     (
         "Bash",
         concat!(
-            r#">[&|]?\s*['"]?([^\s;&|<>'"]*\.git/([^\s;&|<>'"]+/)?(config|hooks)\b|(~|\$HOME|\$\{HOME\}|/Users/[^/\s]+|/home/[^/\s]+)/(\.gitconfig|\.config/git/config)\b)"#,
-            r"|(\b(tee|cp|mv|ln|install|rsync|dd|truncate|perl)\b|\bsed\b[^;&|\n]*\s-i)[^;&|\n]*",
-            r"(\.git/(config|hooks)|(~|\$HOME|\$\{HOME\}|/Users/[^/\s]+|/home/[^/\s]+)/(\.gitconfig|\.config/git/config))",
+            redirect_target!(),
+            r#"(\.git/([^\s;&|<>'"]+/)?(config|hooks)\b)"#,
+            r#"|>[&|]?\s*["']?"#,
+            home_git_config!(),
+            r"|(\b(tee|cp|mv|ln|install|rsync|dd|truncate|perl)\b|\bsed\b.*\s-i).*",
+            r#"(\.git/(config|hooks)|"#,
+            home_git_config!(),
+            ")",
         ),
     ),
     (
@@ -242,7 +264,11 @@ const GIT_HOOK_DENY_RULES: &[(&str, &str)] = &[
         r"\bGIT_CONFIG_(GLOBAL|SYSTEM|NOSYSTEM|COUNT|KEY_\d+|VALUE_\d+|PARAMETERS)=",
     ),
     // Another HOME or XDG_CONFIG_HOME makes git read another global config.
-    ("Bash", r"\b(HOME|XDG_CONFIG_HOME)=.*\bgit\b"),
+    // Only an assignment in command position counts, not the text in an argument.
+    (
+        "Bash",
+        r"(^|[;&|(\n]|\bexport\b)\s*([A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(HOME|XDG_CONFIG_HOME)=.*\bgit\b",
+    ),
 ];
 
 /// Default deny rules: (tool, pattern, reason)
@@ -265,8 +291,9 @@ const DEFAULT_DENY_RULES: &[(&str, &str, &str)] = &[
         // A redirect whose target is the config, or a writing command in the
         // same segment. `>&N` duplicates a descriptor and writes no file.
         concat!(
-            r#">[&|]?\s*['"]?[^\s;&|<>'"]*(\.security-hook\.toml|\.config/aca-safety-net/config\.toml)"#,
-            r"|(\b(tee|cp|mv|ln|install|rsync|dd|truncate|perl)\b|\bsed\b[^;&|\n]*\s-i)[^;&|\n]*",
+            redirect_target!(),
+            r"(\.security-hook\.toml|\.config/aca-safety-net/config\.toml)",
+            r"|(\b(tee|cp|mv|ln|install|rsync|dd|truncate|perl)\b|\bsed\b.*\s-i).*",
             r"(\.security-hook\.toml|\.config/aca-safety-net/config\.toml)",
         ),
         CONFIG_FILE_REASON,

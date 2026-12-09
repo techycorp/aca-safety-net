@@ -1327,6 +1327,13 @@ fn test_fd_duplication_is_not_a_write_to_hook_config() {
         "echo x >&.security-hook.toml",
         "echo x >& ~/.config/aca-safety-net/config.toml",
         "echo x >\"$HOME/.config/aca-safety-net/config.toml\"",
+        "echo x > \"$HOME\"/.config/aca-safety-net/config.toml",
+        "echo x >>\"${HOME}\"/.config/aca-safety-net/config.toml",
+        "echo x > ~/\".config/aca-safety-net/config.toml\"",
+        "echo x > \"sub dir/.security-hook.toml\"",
+        "echo x > $(echo .security-hook.toml)",
+        "sed -i \"s|old|new|g\" ~/.config/aca-safety-net/config.toml",
+        "perl -pi -e 's/x/y/; s/a/b/' .security-hook.toml",
     ] {
         assert_bash_blocked(&config, cmd, "aca-safety-net config");
     }
@@ -1414,6 +1421,11 @@ fn test_git_config_and_hook_files_protected() {
         "echo x >$HOME/.gitconfig",
         "echo x >/Users/joe/.gitconfig",
         "echo x >> /home/joe/.config/git/config",
+        "sed -i 's|a|b|' .git/config",
+        "sed -i 's|x|y|' ~/.gitconfig",
+        "perl -pi -e 's/x/y/; s/a/b/' .git/config",
+        "echo x > \"$HOME\"/.gitconfig",
+        "cp x \"$HOME\"/.gitconfig",
     ] {
         assert_bash_blocked(&config, cmd, "git hooks");
     }
@@ -1441,7 +1453,19 @@ fn test_git_with_another_home_blocked() {
     ] {
         assert_bash_blocked(&config, cmd, "git hooks");
     }
-    for cmd in ["HOME=/tmp/h cargo test", "git commit -m 'HOME is set'"] {
+    for cmd in [
+        "A=1 HOME=/tmp/h git commit -m x",
+        "cd x && HOME=/tmp/h git commit -m x",
+    ] {
+        assert_bash_blocked(&config, cmd, "git hooks");
+    }
+    for cmd in [
+        "HOME=/tmp/h cargo test",
+        "git commit -m 'HOME is set'",
+        "git commit -m \"fix HOME=/x handling in git\"",
+        "grep -rn 'HOME=' src/; git log",
+        "rg 'XDG_CONFIG_HOME=' && git diff",
+    ] {
         assert_bash_allowed(&config, cmd);
     }
 }

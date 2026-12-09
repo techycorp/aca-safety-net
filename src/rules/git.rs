@@ -65,16 +65,34 @@ fn analyze_git_words(words: &[&str], config: &CompiledConfig) -> Decision {
     }
 }
 
+/// A `-c key=value` override, or a `--config-env key=VAR` one whose value is
+/// read from the environment and can't be seen.
+#[derive(Debug, Clone, Copy)]
+struct Override<'a> {
+    kv: &'a str,
+    from_env: bool,
+}
+
 /// The `-c`/`--config-env` overrides, subcommand and arguments of the words
 /// after `git`.
-fn split_global<'w, 'a>(words: &'w [&'a str]) -> (Vec<&'a str>, Option<&'a str>, &'w [&'a str]) {
+fn split_global<'w, 'a>(
+    words: &'w [&'a str],
+) -> (Vec<Override<'a>>, Option<&'a str>, &'w [&'a str]) {
     let mut i = 0;
     let mut overrides = Vec::new();
     while let Some(w) = words.get(i).filter(|w| w.starts_with('-')) {
-        if matches!(*w, "-c" | "--config-env") {
-            overrides.extend(words.get(i + 1).copied());
-        } else if let Some(v) = w.strip_prefix("--config-env=") {
-            overrides.push(v);
+        let next = words.get(i + 1).copied();
+        match *w {
+            "-c" => overrides.extend(next.map(|kv| Override {
+                kv,
+                from_env: false,
+            })),
+            "--config-env" => overrides.extend(next.map(|kv| Override { kv, from_env: true })),
+            _ => {
+                if let Some(kv) = w.strip_prefix("--config-env=") {
+                    overrides.push(Override { kv, from_env: true });
+                }
+            }
         }
         i += if GLOBAL_VALUE_FLAGS.contains(w) { 2 } else { 1 };
     }
@@ -82,6 +100,9 @@ fn split_global<'w, 'a>(words: &'w [&'a str]) -> (Vec<&'a str>, Option<&'a str>,
     let args = words.get(i + 1..).unwrap_or_default();
     (overrides, subcommand, args)
 }
+
+/// Commands that run hooks an agent must not route around.
+const HOOK_COMMANDS: &[&str] = &["commit", "am", "merge", "pull", "push", "rebase"];
 
 const HOOK_BYPASS_RULE: &str = "git.hook_bypass";
 
@@ -95,27 +116,36 @@ fn is_hooks_key(kv: &str) -> bool {
         || (key.starts_with("includeif.") && key.ends_with(".path"))
 }
 
-/// Whether a git alias definition skips hooks when run: its git arguments,
-/// or for a `!` alias, any git run by its shell command.
+/// Whether a git alias could skip hooks: it runs a hook command (the call
+/// can append `--no-verify` or `-n`, which only the alias's expansion would
+/// show), or skips them itself. For a `!` alias, any git its shell runs.
 fn alias_skips_hooks(value: &str) -> bool {
+    let git_skips = |words: &[&str]| {
+        let (overrides, subcommand, args) = split_global(words);
+        subcommand.is_some_and(|s| HOOK_COMMANDS.contains(&s))
+            || hook_bypass(&overrides, subcommand, args).is_blocked()
+    };
     if let Some(script) = value.strip_prefix('!') {
         return ExecSites::parse(script)
             .invocations(&["git"], SUBCOMMANDS)
             .iter()
             .any(|inv| {
                 let words: Vec<&str> = inv.argv.iter().map(String::as_str).collect();
-                let (overrides, subcommand, args) = split_global(&words);
-                hook_bypass(&overrides, subcommand, args).is_blocked()
+                git_skips(&words)
             });
     }
     let words: Vec<&str> = value.split_whitespace().collect();
-    let (overrides, subcommand, args) = split_global(&words);
-    hook_bypass(&overrides, subcommand, args).is_blocked()
+    git_skips(&words)
 }
 
-fn alias_value(kv: &str) -> Option<&str> {
-    let (key, value) = kv.split_once('=')?;
-    key.to_lowercase().starts_with("alias.").then_some(value)
+fn is_alias_key(key: &str) -> bool {
+    key.to_lowercase().starts_with("alias.")
+}
+
+/// Whether a `-c`/`--config-env` override can change which hooks run.
+fn override_skips_hooks(o: &Override) -> bool {
+    let (key, value) = o.kv.split_once('=').unwrap_or((o.kv, ""));
+    is_hooks_key(key) || (is_alias_key(key) && (o.from_env || alias_skips_hooks(value)))
 }
 
 /// `--no-verify`, or an abbreviation of it. Where an abbreviation is
@@ -159,26 +189,29 @@ fn short_flag(args: &[&str], flag: char, value: &str, optional: &str) -> bool {
 /// Blocks git invocations that skip hooks: `--no-verify` (and `-n` where it
 /// means that), `-c`/`--config-env` overrides of the hooks path or hook
 /// definitions, and `git config` changes to them.
-fn hook_bypass(overrides: &[&str], subcommand: Option<&str>, args: &[&str]) -> Decision {
-    let overridden = overrides
-        .iter()
-        .find(|kv| is_hooks_key(kv) || alias_value(kv).is_some_and(alias_skips_hooks));
-    if let Some(kv) = overridden {
+fn hook_bypass(overrides: &[Override], subcommand: Option<&str>, args: &[&str]) -> Decision {
+    if let Some(o) = overrides.iter().find(|o| override_skips_hooks(o)) {
         return Decision::block(
             HOOK_BYPASS_RULE,
-            format!("git -c {kv} overrides which git hooks run; let the hooks run"),
+            format!(
+                "git -c {} overrides which git hooks run; let the hooks run",
+                o.kv
+            ),
         );
     }
     let Some(sub) = subcommand else {
         return Decision::allow();
     };
-    let skips = match sub {
-        "commit" => args.iter().any(|a| is_no_verify(a)) || short_flag(args, 'n', "mFcCt", "uS"),
-        "am" => args.iter().any(|a| is_no_verify(a)) || short_flag(args, 'n', "Cp", "S"),
-        "push" | "merge" | "pull" | "rebase" => args.iter().any(|a| is_no_verify(a)),
-        "config" => return config_hook_change(args),
-        _ => false,
-    };
+    if sub == "config" {
+        return config_hook_change(args);
+    }
+    // Any subcommand: an alias may expand to a hook command.
+    let skips = args.iter().any(|a| is_no_verify(a))
+        || match sub {
+            "commit" => short_flag(args, 'n', "mFcCt", "uS"),
+            "am" => short_flag(args, 'n', "Cp", "S"),
+            _ => false,
+        };
     if skips {
         return Decision::block(
             HOOK_BYPASS_RULE,
@@ -217,8 +250,31 @@ const CONFIG_WRITES: &[&str] = &[
     "rename-section",
 ];
 
-/// `git config` that changes the hooks path or hook definitions, removes or
-/// renames their section, or opens the config in an editor.
+/// `git config` options that take the next word as their value.
+const CONFIG_VALUE_FLAGS: &[&str] = &[
+    "-f",
+    "--file",
+    "--blob",
+    "--type",
+    "--default",
+    "--comment",
+    "--value",
+];
+
+/// Sections whose removal or renaming (to or from) can change which hooks run.
+fn is_hook_section(name: &str) -> bool {
+    let n = name.to_lowercase();
+    n == "core"
+        || n == "hook"
+        || n == "alias"
+        || n == "include"
+        || n.starts_with("hook.")
+        || n.starts_with("includeif")
+}
+
+/// `git config` that changes the hooks path, hook definitions, config
+/// includes or aliases that skip hooks; removes or renames a section into
+/// or out of those; or opens the config in an editor.
 fn config_hook_change(args: &[&str]) -> Decision {
     let block = |what: &str| {
         Decision::block(
@@ -230,33 +286,44 @@ fn config_hook_change(args: &[&str]) -> Decision {
         return block("--edit");
     }
     let section_op = args.iter().any(|a| a.contains("-section"));
-    if section_op
-        && args.iter().any(|a| {
-            let a = a.to_lowercase();
-            a == "core" || a == "hook" || a.starts_with("hook.")
-        })
-    {
-        return block("on the core or hook section");
+    if section_op && args.iter().any(|a| is_hook_section(a)) {
+        return block("on the core, hook, alias or include section");
     }
-    let Some(pos) = args
-        .iter()
-        .position(|a| is_hooks_key(a) || a.to_lowercase().starts_with("alias."))
-    else {
+    // Option words before the key, skipping the values of value options.
+    let mut options = Vec::new();
+    let mut first_positional = None;
+    let mut key = None;
+    let mut i = 0;
+    while let Some(a) = args.get(i) {
+        if CONFIG_VALUE_FLAGS.contains(a) {
+            i += 2;
+            continue;
+        }
+        if a.starts_with('-') {
+            options.push(*a);
+            i += 1;
+            continue;
+        }
+        first_positional.get_or_insert(*a);
+        if is_hooks_key(a) || is_alias_key(a) {
+            key = Some(i);
+            break;
+        }
+        i += 1;
+    }
+    let Some(pos) = key else {
         return Decision::allow();
     };
-    let before = &args[..pos];
-    let first_positional = args.iter().find(|a| !a.starts_with('-'));
-    let read = before.iter().any(|a| CONFIG_READS.contains(a))
-        || first_positional.is_some_and(|a| CONFIG_READ_SUBCOMMANDS.contains(a))
-        || (pos + 1 == args.len() && !before.iter().any(|a| CONFIG_WRITES.contains(a)));
+    let read = options.iter().any(|a| CONFIG_READS.contains(a))
+        || first_positional.is_some_and(|a| CONFIG_READ_SUBCOMMANDS.contains(&a))
+        || (pos + 1 == args.len()
+            && !options.iter().any(|a| CONFIG_WRITES.contains(a))
+            && !first_positional.is_some_and(|a| CONFIG_WRITES.contains(&a)));
     if read {
         return Decision::allow();
     }
-    if !is_hooks_key(args[pos]) {
-        let value = args[pos + 1..].join(" ");
-        if !alias_skips_hooks(&value) {
-            return Decision::allow();
-        }
+    if is_alias_key(args[pos]) && !alias_skips_hooks(&args[pos + 1..].join(" ")) {
+        return Decision::allow();
     }
     block(args[pos])
 }
@@ -652,6 +719,33 @@ mod tests {
             "git -c alias.st=status st",
             "git config alias.st status",
             "git config alias.c",
+        ] {
+            assert!(!hook_bypass(cmd), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn test_second_review_hook_skips_blocked() {
+        for cmd in [
+            "git config --comment list core.hooksPath /dev/null",
+            "git config --rename-section evil alias",
+            "git config --rename-section evil include",
+            "git config rename-section evil includeIf.gitdir:/x/",
+            "git -c alias.c=commit c --no-verify -m x",
+            "git -c alias.c=commit c -n -m x",
+            "git config alias.c commit",
+            "git config --global alias.p 'push origin'",
+            "git --config-env=alias.c=FOO c -m x",
+            "git --config-env alias.c=FOO c -m x",
+            "git c --no-verify -m x",
+        ] {
+            assert!(hook_bypass(cmd), "{cmd}");
+        }
+        for cmd in [
+            "git config --comment note user.name x",
+            "git config --rename-section old new",
+            "git config alias.lg 'log --oneline'",
+            "git lg -n 5",
         ] {
             assert!(!hook_bypass(cmd), "{cmd}");
         }
