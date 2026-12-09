@@ -208,11 +208,12 @@ const DEFAULT_READ_COMMANDS: &[&str] = &[
 
 /// A redirect (`>`, `>>`, `>|`, `&>`, `>&`) and the start of its target word,
 /// up to where a protected path may begin: plain characters, quoted
-/// strings, `$(...)`, and an unclosed quote or substitution the path sits in.
+/// strings, `$(...)` and backtick substitutions, escaped characters, and an
+/// unclosed quote or substitution the path sits in.
 /// `>&N` duplicates a descriptor and so never reaches a path.
 macro_rules! redirect_target {
     () => {
-        r#">[&|]?\s*("[^"]*"|'[^']*'|\$\([^)]*\)|[^\s;&|<>"'])*(["'][^"']*|\$\([^)]*)?"#
+        r#">[&|]?\s*("[^"]*"|'[^']*'|\$\([^)]*\)|`[^`]*`|\\.|[^\s;&|<>"'`\\])*(["'][^"']*|\$\([^)]*|`[^`]*)?"#
     };
 }
 
@@ -250,7 +251,9 @@ const GIT_HOOK_DENY_RULES: &[(&str, &str)] = &[
         "Bash",
         concat!(
             redirect_target!(),
-            r#"(\.git/([^\s;&|<>'"]+/)?(config|hooks)\b)"#,
+            r#"(\.git/([^\s;&|<>'"]+/)?(config|hooks)\b"#,
+            r#"|git\s+rev-parse\s+--git-(dir|common-dir)\s*\)["']?/(config|hooks)\b"#,
+            r"|git\s+rev-parse\s+--git-path\s+(config|hooks)\b)",
             r#"|>[&|]?\s*["']?"#,
             home_git_config!(),
             r"|(\b(tee|cp|mv|ln|install|rsync|dd|truncate|perl)\b|\bsed\b.*\s-i).*",
@@ -286,9 +289,9 @@ const DEFAULT_DENY_RULES: &[(&str, &str, &str)] = &[
         // same segment. `>&N` duplicates a descriptor and writes no file.
         concat!(
             redirect_target!(),
-            r"(\.security-hook\.toml|\.config/aca-safety-net/config\.toml)",
+            r"(\.security-hook\.toml|(\.config|\})/aca-safety-net/config\.toml)",
             r"|(\b(tee|cp|mv|ln|install|rsync|dd|truncate|perl)\b|\bsed\b.*\s-i).*",
-            r"(\.security-hook\.toml|\.config/aca-safety-net/config\.toml)",
+            r"(\.security-hook\.toml|(\.config|\})/aca-safety-net/config\.toml)",
         ),
         CONFIG_FILE_REASON,
     ),

@@ -67,7 +67,32 @@ const HOOK_SKIP_VARS: &[&str] = &[
     "HUSKY_SKIP_HOOKS",
     "LEFTHOOK",
     "LEFTHOOK_EXCLUDE",
+    "OVERCOMMIT_DISABLE",
 ];
+
+/// Hook frameworks' commands that remove their hooks from `.git/hooks`.
+fn uninstalls_hooks(sites: &ExecSites) -> bool {
+    sites
+        .invocations(&["pre-commit", "lefthook", "overcommit"], &[])
+        .iter()
+        .any(|inv| {
+            inv.argv
+                .iter()
+                .any(|a| a == "uninstall" || a == "--uninstall")
+        })
+}
+
+/// A `chmod` mode that only adds permissions (`+x`, `u+x`, `a+rx`), which
+/// can't stop a hook from running.
+fn only_adds(mode: &str) -> bool {
+    !mode.is_empty()
+        && mode.split(',').all(|part| {
+            let (who, perms) = part.split_once('+').unwrap_or(("-", ""));
+            who.chars().all(|c| "ugoa".contains(c))
+                && !perms.is_empty()
+                && perms.chars().all(|c| "rwxXst".contains(c))
+        })
+}
 
 /// The variable a command assigns (anywhere: prefixes, statements, nested
 /// scripts) or unsets that changes which git hooks run.
@@ -89,9 +114,16 @@ fn may_run_hooks(inv: &crate::shell::exec_sites::Invocation) -> bool {
     subcommand.is_some_and(|s| !READ_BUILTINS.contains(&s) && !NO_HOOK_BUILTINS.contains(&s))
 }
 
-/// A path to a repo's hooks dir or a file in it.
+/// A path to a repo's hooks dir or a file in it, written out or computed
+/// with `git rev-parse`.
 fn is_hooks_path(word: &str) -> bool {
     let w = word.trim_end_matches('/');
+    if w.contains("rev-parse")
+        && (w.contains("--git-path hooks")
+            || ((w.contains("--git-dir") || w.contains("--git-common-dir")) && w.contains("hooks")))
+    {
+        return true;
+    }
     let at = |i: usize| i == 0 || w.as_bytes()[i - 1] == b'/';
     w.match_indices(".git/hooks").any(|(i, _)| {
         let end = i + ".git/hooks".len();
@@ -99,12 +131,28 @@ fn is_hooks_path(word: &str) -> bool {
     })
 }
 
-/// `rm`, `unlink` or `chmod` run on a hook file or the hooks dir.
+/// `rm`, `unlink` or a `chmod` that can take permissions away, run on a hook
+/// file or the hooks dir; or a hook framework's uninstall.
 fn removes_hook_file(sites: &ExecSites) -> bool {
-    sites
+    let hits = sites
         .invocations(&["rm", "unlink", "chmod"], &[])
-        .iter()
-        .any(|inv| inv.argv.iter().any(|a| is_hooks_path(a)))
+        .into_iter()
+        .filter(|inv| inv.argv.iter().any(|a| is_hooks_path(a)));
+    for inv in hits {
+        if inv.name != "chmod" {
+            return true;
+        }
+        let mode = inv.argv.iter().find(|a| {
+            !matches!(
+                a.as_str(),
+                "-R" | "-f" | "-v" | "-c" | "-h" | "-H" | "-L" | "-P"
+            )
+        });
+        if !mode.is_some_and(|m| only_adds(m)) {
+            return true;
+        }
+    }
+    uninstalls_hooks(sites)
 }
 
 /// `words` are the arguments after `git`.
@@ -247,6 +295,11 @@ fn is_no_verify(arg: &str) -> bool {
     arg.len() >= "--no-v".len() && "--no-verify".starts_with(arg)
 }
 
+/// `--no-post-rewrite` (skips the post-rewrite hook), or an abbreviation.
+fn is_no_post_rewrite(arg: &str) -> bool {
+    arg.len() >= "--no-po".len() && "--no-post-rewrite".starts_with(arg)
+}
+
 /// Whether a short-option cluster turns on `flag` before any option that
 /// takes a value. A `value` option takes the rest of the cluster or else the
 /// next word; an `optional` one takes only the rest of the cluster.
@@ -300,6 +353,7 @@ fn hook_bypass(overrides: &[Override], subcommand: Option<&str>, args: &[&str]) 
     // Any subcommand but a read-only builtin, which no alias can shadow: an
     // alias may expand to a hook command.
     let skips = (!READ_BUILTINS.contains(&sub) && args.iter().any(|a| is_no_verify(a)))
+        || (matches!(sub, "commit" | "rebase") && args.iter().any(|a| is_no_post_rewrite(a)))
         || match sub {
             "commit" => short_flag(args, 'n', "mFcCt", "uS"),
             "am" => short_flag(args, 'n', "Cp", "S"),

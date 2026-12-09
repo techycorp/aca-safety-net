@@ -1334,6 +1334,9 @@ fn test_fd_duplication_is_not_a_write_to_hook_config() {
         "echo x > $(echo .security-hook.toml)",
         "sed -i \"s|old|new|g\" ~/.config/aca-safety-net/config.toml",
         "perl -pi -e 's/x/y/; s/a/b/' .security-hook.toml",
+        "echo x > `git rev-parse --show-toplevel`/.security-hook.toml",
+        "echo x > ~/My\\ Projects/r/.security-hook.toml",
+        "printf x > \"${XDG_CONFIG_HOME:-$HOME/.config}/aca-safety-net/config.toml\"",
     ] {
         assert_bash_blocked(&config, cmd, "aca-safety-net config");
     }
@@ -1431,6 +1434,18 @@ fn test_git_config_and_hook_files_protected() {
         "rm .git/hooks/pre-commit",
         "rm -rf .git/hooks",
         "unlink .git/hooks/pre-push",
+        "echo x >> `git rev-parse --show-toplevel`/.git/config",
+        "echo x > My\\ Repo/.git/config",
+        "cat hook.sh > My\\ Repo/.git/hooks/pre-commit",
+        "echo x > \"$(git rev-parse --git-dir)/config\"",
+        "echo x > $(git rev-parse --git-path hooks)/pre-commit",
+        "rm -f $(git rev-parse --git-path hooks)/pre-commit",
+        "rm -f \"$(git rev-parse --git-dir)\"/hooks/pre-push",
+        "pre-commit uninstall",
+        "lefthook uninstall",
+        "overcommit --uninstall",
+        "OVERCOMMIT_DISABLE=1 git commit -m x",
+        "git commit --amend --no-post-rewrite -m x",
     ] {
         assert_bash_blocked(&config, cmd, "git hooks");
     }
@@ -1443,6 +1458,12 @@ fn test_git_config_and_hook_files_protected() {
         "echo x > dotfiles/.gitconfig",
         "chmod +x scripts/build.sh",
         "rm -rf target/hooks",
+        "chmod +x .git/hooks/pre-commit",
+        "chmod u+x .git/hooks/pre-push",
+        "pre-commit install",
+        "pre-commit run --all-files",
+        "lefthook install",
+        "git rev-parse --git-dir",
     ] {
         assert_bash_allowed(&config, cmd);
     }
