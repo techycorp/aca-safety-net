@@ -373,6 +373,8 @@ mod tests {
             "git push -fu origin main",
             "git branch -d -f feature",
             "git checkout -qf main",
+            "G=git; $G push -f origin main",
+            "G=/usr/bin/git; \"$G\" reset --hard",
         ] {
             assert!(
                 analyze_git(&ExecSites::parse(cmd), &config).is_blocked(),
