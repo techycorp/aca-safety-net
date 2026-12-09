@@ -109,15 +109,13 @@ fn is_hook_config(path: &str) -> bool {
 }
 
 /// Options of `cp`, `mv`, `ln`, `install` and `rsync` that take a separate value.
+/// Options of `cp`, `mv`, `ln` and `install` that take a separate value.
 const VALUE_OPTS: &[&str] = &[
-    "-S",
-    "--suffix",
-    "-m",
-    "--mode",
-    "-o",
-    "--owner",
-    "-g",
-    "--group",
+    "-S", "--suffix", "-m", "--mode", "-o", "--owner", "-g", "--group",
+];
+
+/// Options of `rsync` that take a separate value.
+const RSYNC_VALUE_OPTS: &[&str] = &[
     "--exclude",
     "--include",
     "--filter",
@@ -158,7 +156,12 @@ fn destination<'a>(name: &str, args: &'a [String]) -> Option<&'a str> {
                 return Some(v);
             }
         }
-        if VALUE_OPTS.contains(&a.as_str()) {
+        let value_opts = if name == "rsync" {
+            RSYNC_VALUE_OPTS
+        } else {
+            VALUE_OPTS
+        };
+        if value_opts.contains(&a.as_str()) {
             i += 2;
             continue;
         }
@@ -295,6 +298,22 @@ mod tests {
         ] {
             assert_eq!(reason(cmd), None, "{cmd}");
         }
+    }
+
+    #[test]
+    fn test_pipe_stages_into_a_shell_are_parsed_once_each() {
+        let cmd = format!("echo 'echo a > out' > in{}", " | bash".repeat(15));
+        let writes = ExecSites::parse(&cmd).write_targets().count();
+        assert!(writes <= 32, "{writes} write sites for 15 stages");
+    }
+
+    #[test]
+    fn test_flags_without_values_keep_the_destination() {
+        for cmd in ["cp -f hooks .git", "mv -T x .git", "ln -f -s x .git/"] {
+            let r = reason(cmd).unwrap_or_else(|| panic!("allowed: {cmd}"));
+            assert!(r.contains("git hooks"), "{cmd}: {r}");
+        }
+        assert_eq!(reason("rsync -a -f '- .git' src/ dst/"), None);
     }
 
     #[test]

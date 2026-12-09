@@ -101,6 +101,8 @@ struct Cmd {
 /// The commands of the pipeline being built, for `... | sh`.
 struct Pipe {
     start: usize,
+    /// Where the stage feeding the next command starts.
+    last: usize,
     serials: Vec<usize>,
 }
 
@@ -348,7 +350,12 @@ impl Parser<'_> {
                 if let Some(p) = pipe.as_ref() {
                     let left = self.slice(p.start, done.start);
                     if stdin == StdinUse::Anywhere {
-                        stdin_script_writes(&left, self.depth, self.comments, true, self.sites);
+                        // Only the stage just left: earlier stages feed it,
+                        // not the shell, and re-parsing them would repeat
+                        // the work at every `| sh`.
+                        let stage = self.slice(p.last, done.start);
+                        let stage = stage.trim_end().trim_end_matches('&').trim_end_matches('|');
+                        stdin_script_writes(stage, self.depth, self.comments, true, self.sites);
                     }
                     if let Some(site) = stdin.site(left) {
                         self.sites.push(site);
@@ -362,8 +369,10 @@ impl Parser<'_> {
         if into_pipe {
             let p = pipe.get_or_insert(Pipe {
                 start: done.start,
+                last: done.start,
                 serials: Vec::new(),
             });
+            p.last = done.start;
             p.serials.push(done.serial);
         } else {
             *pipe = None;
