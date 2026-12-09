@@ -102,6 +102,17 @@ pub fn analyze(argv: &[Word], herestrings: &[String], cx: &mut Cx) -> StdinUse {
 }
 
 fn analyze_argv(argv: &[Word], cx: &mut Cx, level: usize) -> StdinUse {
+    // Assignments before a wrapped command (`time X=1 cmd`, `sudo X=1 cmd`)
+    // set its environment, as at the start of a simple command.
+    let mut argv = argv;
+    while let Some((assignment, rest)) = argv.split_first().filter(|_| argv.len() > 1) {
+        let Some((name, value)) = assignment.assignment() else {
+            break;
+        };
+        cx.script(&value.text);
+        cx.sites.push(Site::Assign { name, value });
+        argv = rest;
+    }
     let Some(cmd) = argv.first() else {
         return StdinUse::None;
     };

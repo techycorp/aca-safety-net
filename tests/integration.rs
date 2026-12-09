@@ -1426,6 +1426,11 @@ fn test_git_config_and_hook_files_protected() {
         "perl -pi -e 's/x/y/; s/a/b/' .git/config",
         "echo x > \"$HOME\"/.gitconfig",
         "cp x \"$HOME\"/.gitconfig",
+        "chmod -x .git/hooks/pre-commit",
+        "chmod 644 .git/hooks/pre-push",
+        "rm .git/hooks/pre-commit",
+        "rm -rf .git/hooks",
+        "unlink .git/hooks/pre-push",
     ] {
         assert_bash_blocked(&config, cmd, "git hooks");
     }
@@ -1436,6 +1441,8 @@ fn test_git_config_and_hook_files_protected() {
         "ls > o 2>&1; ls .git/config",
         "echo done > log.txt && ls .git/hooks",
         "echo x > dotfiles/.gitconfig",
+        "chmod +x scripts/build.sh",
+        "rm -rf target/hooks",
     ] {
         assert_bash_allowed(&config, cmd);
     }
@@ -1456,6 +1463,14 @@ fn test_git_with_another_home_blocked() {
     for cmd in [
         "A=1 HOME=/tmp/h git commit -m x",
         "cd x && HOME=/tmp/h git commit -m x",
+        "unset HOME; git commit -m x",
+        "unset XDG_CONFIG_HOME && git push",
+        "sh -c 'HOME=/tmp/h git commit -m x'",
+        "time HOME=/tmp/h git commit -m x",
+        "A=\"x y\" HOME=/tmp/h git commit -m x",
+        "{ HOME=/tmp/h git commit -m x; }",
+        "if true; then HOME=/tmp/h git commit -m x; fi",
+        "declare HOME=/tmp/h; git commit -m x",
     ] {
         assert_bash_blocked(&config, cmd, "git hooks");
     }

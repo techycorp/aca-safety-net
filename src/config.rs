@@ -263,12 +263,8 @@ const GIT_HOOK_DENY_RULES: &[(&str, &str)] = &[
         "Bash",
         r"\bGIT_CONFIG_(GLOBAL|SYSTEM|NOSYSTEM|COUNT|KEY_\d+|VALUE_\d+|PARAMETERS)=",
     ),
-    // Another HOME or XDG_CONFIG_HOME makes git read another global config.
-    // Only an assignment in command position counts, not the text in an argument.
-    (
-        "Bash",
-        r"(^|[;&|(\n]|\bexport\b)\s*([A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(HOME|XDG_CONFIG_HOME)=.*\bgit\b",
-    ),
+    // A hook git can't execute is skipped, so removing or chmod-ing one is a skip.
+    ("Bash", r"\b(chmod|rm|unlink)\b.*\.git/hooks\b"),
 ];
 
 /// Default deny rules: (tool, pattern, reason)

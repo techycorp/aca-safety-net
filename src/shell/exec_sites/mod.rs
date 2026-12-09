@@ -150,6 +150,13 @@ impl ExecSites {
         ExecSites { sites }
     }
 
+    /// Whether the command assigns any of the variables `names`.
+    pub fn assigns(&self, names: &[&str]) -> bool {
+        self.sites
+            .iter()
+            .any(|s| matches!(s, Site::Assign { name, .. } if names.contains(&name.as_str())))
+    }
+
     /// Every site where one of `names` would run. `subcommands` are the
     /// tool's known subcommands, used to spot `<unknown-cmd> ... tool sub`.
     pub fn invocations(&self, names: &[&str], subcommands: &[&str]) -> Vec<Invocation> {

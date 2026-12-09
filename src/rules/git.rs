@@ -24,7 +24,15 @@ const GLOBAL_VALUE_FLAGS: &[&str] = &[
 /// Check every place the command would run git, including nested and
 /// wrapped forms.
 pub fn analyze_git(sites: &ExecSites, config: &CompiledConfig) -> Decision {
-    for inv in sites.invocations(&["git"], SUBCOMMANDS) {
+    let invocations = sites.invocations(&["git"], SUBCOMMANDS);
+    if config.raw.git.block_hook_bypass && !invocations.is_empty() && moves_git_home(sites) {
+        return Decision::block(
+            HOOK_BYPASS_RULE,
+            "setting or unsetting HOME or XDG_CONFIG_HOME in a command that runs git makes git \
+             read another global config, which can drop the git hooks; run git with the user's HOME",
+        );
+    }
+    for inv in invocations {
         let words: Vec<&str> = inv.argv.iter().map(String::as_str).collect();
         let decision = analyze_git_words(&words, config);
         if decision.is_blocked() {
@@ -32,6 +40,19 @@ pub fn analyze_git(sites: &ExecSites, config: &CompiledConfig) -> Decision {
         }
     }
     Decision::allow()
+}
+
+/// Variables git uses to find the user's global config.
+const GIT_HOME_VARS: &[&str] = &["HOME", "XDG_CONFIG_HOME"];
+
+/// Whether the command assigns or unsets a variable git uses to find the
+/// global config, anywhere in it (prefixes, statements, nested scripts).
+fn moves_git_home(sites: &ExecSites) -> bool {
+    sites.assigns(GIT_HOME_VARS)
+        || sites
+            .invocations(&["unset"], &[])
+            .iter()
+            .any(|inv| inv.argv.iter().any(|a| GIT_HOME_VARS.contains(&a.as_str())))
 }
 
 /// `words` are the arguments after `git`.
@@ -100,6 +121,25 @@ fn split_global<'w, 'a>(
     let args = words.get(i + 1..).unwrap_or_default();
     (overrides, subcommand, args)
 }
+
+/// Builtins that run no hooks and take search text as arguments. Git never
+/// lets an alias shadow a builtin, so `--no-verify` here is data.
+const READ_BUILTINS: &[&str] = &[
+    "grep",
+    "log",
+    "show",
+    "diff",
+    "blame",
+    "shortlog",
+    "rev-list",
+    "reflog",
+    "whatchanged",
+    "describe",
+    "ls-files",
+    "cat-file",
+    "help",
+    "status",
+];
 
 /// Commands that run hooks an agent must not route around.
 const HOOK_COMMANDS: &[&str] = &["commit", "am", "merge", "pull", "push", "rebase"];
@@ -205,8 +245,9 @@ fn hook_bypass(overrides: &[Override], subcommand: Option<&str>, args: &[&str]) 
     if sub == "config" {
         return config_hook_change(args);
     }
-    // Any subcommand: an alias may expand to a hook command.
-    let skips = args.iter().any(|a| is_no_verify(a))
+    // Any subcommand but a read-only builtin, which no alias can shadow: an
+    // alias may expand to a hook command.
+    let skips = (!READ_BUILTINS.contains(&sub) && args.iter().any(|a| is_no_verify(a)))
         || match sub {
             "commit" => short_flag(args, 'n', "mFcCt", "uS"),
             "am" => short_flag(args, 'n', "Cp", "S"),
@@ -746,6 +787,11 @@ mod tests {
             "git config --rename-section old new",
             "git config alias.lg 'log --oneline'",
             "git lg -n 5",
+            "git grep -n -e --no-verify",
+            "git grep -- --no-verify",
+            "git log -S --no-verify",
+            "git log --grep --no-verify",
+            "git show HEAD -- --no-verify",
         ] {
             assert!(!hook_bypass(cmd), "{cmd}");
         }
