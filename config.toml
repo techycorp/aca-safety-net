@@ -43,9 +43,11 @@ sensitive_files = []
 # profile = "secretless"
 
 # Agents may not skip git hooks: --no-verify (and commit/am -n), git -c or
-# --config-env overrides of core.hooksPath or hook.*, git config changes to
-# them, GIT_CONFIG_* variables, and writes to .git/config, .git/hooks or the
-# global git config. On by default.
+# --config-env overrides of core.hooksPath, hook.*, includes or aliases that
+# skip them, git config changes to those, GIT_CONFIG_* variables, HOME,
+# XDG_CONFIG_HOME or hook-framework skip switches (SKIP, HUSKY, LEFTHOOK...)
+# set on git that may run hooks, removing or chmod-ing .git/hooks files, and
+# writes to .git/config, .git/hooks or the global git config. On by default.
 # [git]
 # block_hook_bypass = false
 

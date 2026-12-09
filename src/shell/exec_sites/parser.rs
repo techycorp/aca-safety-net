@@ -412,6 +412,11 @@ impl Parser<'_> {
         if self.pos == before {
             return Err(ParseError);
         }
+        let fd_dup =
+            op == ">&" && (target.text == "-" || target.text.chars().all(|c| c.is_ascii_digit()));
+        if matches!(op, ">" | ">>" | ">|" | "&>" | "&>>" | "<>" | ">&") && !fd_dup {
+            self.sites.push(Site::Write(target.clone()));
+        }
         match op {
             "<<" | "<<-" => self.heredocs.push(Heredoc {
                 delim: target.text,
