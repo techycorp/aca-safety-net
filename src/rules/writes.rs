@@ -5,7 +5,7 @@
 
 use crate::config::CompiledConfig;
 use crate::decision::Decision;
-use crate::shell::exec_sites::ExecSites;
+use crate::shell::exec_sites::{ExecSites, SiteKind};
 
 /// The target, and each word inside it, so a protected path wrapped in a
 /// substitution (`"$(realpath ~/.gitconfig)"`) is seen.
@@ -70,16 +70,26 @@ pub fn analyze_writes(sites: &ExecSites, config: &CompiledConfig) -> Decision {
         if !in_place(&inv.name, &inv.argv) {
             continue;
         }
-        let into_dir = INTO_DIR.contains(&inv.name.as_str());
         for arg in &inv.argv {
             let arg = arg.strip_prefix("of=").unwrap_or(arg);
             for path in candidates(arg) {
-                if is_hook_config(path) || (into_dir && is_hook_config_dir(path)) {
+                if is_hook_config(path) {
                     return config_block();
                 }
-                if hooks && (is_git_hooks_file(path) || (into_dir && is_git_dir(path))) {
+                if hooks && is_git_hooks_file(path) {
                     return git_block();
                 }
+            }
+        }
+        let dest = (inv.kind == SiteKind::Command && INTO_DIR.contains(&inv.name.as_str()))
+            .then(|| destination(&inv.name, &inv.argv))
+            .flatten();
+        if let Some(dest) = dest {
+            if is_hook_config_dir(dest) {
+                return config_block();
+            }
+            if hooks && is_git_dir(dest) {
+                return git_block();
             }
         }
     }
@@ -96,6 +106,68 @@ fn is_hook_config(path: &str) -> bool {
     path == ".security-hook.toml"
         || path.ends_with("/.security-hook.toml")
         || path.ends_with("/aca-safety-net/config.toml")
+}
+
+/// Options of `cp`, `mv`, `ln`, `install` and `rsync` that take a separate value.
+const VALUE_OPTS: &[&str] = &[
+    "-S",
+    "--suffix",
+    "-m",
+    "--mode",
+    "-o",
+    "--owner",
+    "-g",
+    "--group",
+    "--exclude",
+    "--include",
+    "--filter",
+    "-f",
+    "--exclude-from",
+    "--include-from",
+    "--files-from",
+    "-e",
+    "--rsh",
+    "--rsync-path",
+    "--log-file",
+    "--backup-dir",
+    "--compare-dest",
+    "--copy-dest",
+    "--link-dest",
+    "--temp-dir",
+    "-T",
+    "--chmod",
+    "--chown",
+    "--partial-dir",
+];
+
+/// Where a copy or move writes: the `-t`/`--target-directory` value, or the
+/// last of two or more operands.
+fn destination<'a>(name: &str, args: &'a [String]) -> Option<&'a str> {
+    let mut operands = Vec::new();
+    let mut i = 0;
+    while let Some(a) = args.get(i) {
+        if a == "--" {
+            operands.extend(args[i + 1..].iter().map(String::as_str));
+            break;
+        }
+        if name != "rsync" {
+            if a == "-t" || a == "--target-directory" {
+                return args.get(i + 1).map(String::as_str);
+            }
+            if let Some(v) = a.strip_prefix("--target-directory=") {
+                return Some(v);
+            }
+        }
+        if VALUE_OPTS.contains(&a.as_str()) {
+            i += 2;
+            continue;
+        }
+        if !a.starts_with('-') {
+            operands.push(a.as_str());
+        }
+        i += 1;
+    }
+    (operands.len() >= 2).then(|| operands[operands.len() - 1])
 }
 
 /// The dir holding the hook's user config.

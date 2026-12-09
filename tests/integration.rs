@@ -1522,6 +1522,36 @@ fn test_ninth_review_write_forms() {
 }
 
 #[test]
+fn test_tenth_review_write_forms() {
+    let dir = TempDir::new().unwrap();
+    let config = create_config(&dir, r#"sensitive_files = []"#);
+    for cmd in [
+        "bash <<'EOF'\nsh -c \"echo x > \\$(realpath .git/config)\"\nEOF",
+        "bash <<< 'eval \"echo x > \\$(echo .git/hooks/pre-commit)\"'",
+        "echo 'sh -c \"echo x > \\$(realpath .git/config)\"' | bash",
+    ] {
+        assert_bash_blocked(&config, cmd, "git hooks");
+    }
+    assert_bash_blocked(
+        &config,
+        "bash <<'EOF'\nbash -c \"echo x > \\\"my repo/.security-hook.toml\\\"\"\nEOF",
+        "aca-safety-net config",
+    );
+    for cmd in [
+        "rsync -a --exclude .git src/ dst/",
+        "rsync -a --exclude '.git' ./ host:/srv/app/",
+        "cp -r .git /tmp/repo-git-backup",
+        "mv .git /tmp/old-git",
+        "rsync -a .git/ /tmp/backup/",
+        "bash <<'EOF'\ncp a b\nls -la .git\nEOF",
+        "echo 'cp a b; ls .git' | bash",
+        "bash <<< 'rsync -a src/ dst/ --exclude .git'",
+    ] {
+        assert_bash_allowed(&config, cmd);
+    }
+}
+
+#[test]
 fn test_git_with_another_home_blocked() {
     let dir = TempDir::new().unwrap();
     let config = create_config(&dir, r#"sensitive_files = []"#);

@@ -1,7 +1,7 @@
 //! Per-command knowledge: wrappers that run another command, shells and
 //! interpreters that run code strings, and options whose values are executed.
 
-use super::parser::parse_script_into;
+use super::parser::{parse_script_into, stdin_script_writes};
 use super::pattern::InterpKind;
 use super::{DATA_COMMANDS, Site, Word, normalize_command_name};
 
@@ -105,6 +105,9 @@ impl<'s> Cx<'s> {
 pub fn analyze(argv: &[Word], herestrings: &[String], cx: &mut Cx) -> StdinUse {
     let stdin = analyze_argv(argv, cx, 0);
     for h in herestrings {
+        if stdin == StdinUse::Anywhere {
+            stdin_script_writes(h, cx.depth, cx.comments, false, cx.sites);
+        }
         if let Some(site) = stdin.site(h.clone()) {
             cx.sites.push(site);
         }

@@ -41,6 +41,36 @@ pub fn parse_script_into(text: &str, depth: usize, comments: bool, sites: &mut V
     }
 }
 
+/// Record the file writes of shell code read on stdin (a heredoc, a
+/// herestring, or a pipe's left side), so a write in it is checked like one
+/// in the command itself. For a pipe, `text` is the left side's commands, and
+/// the arguments of `echo` and `printf` there are the code.
+pub fn stdin_script_writes(
+    text: &str,
+    depth: usize,
+    comments: bool,
+    from_pipe: bool,
+    sites: &mut Vec<Site>,
+) {
+    let mut parsed = Vec::new();
+    parse_script_into(text, depth + 1, comments, &mut parsed);
+    let mut printed = Vec::new();
+    for site in parsed {
+        match site {
+            Site::Write(_) => sites.push(site),
+            Site::Command { argv, .. }
+                if from_pipe && matches!(argv[0].text.as_str(), "echo" | "printf") =>
+            {
+                printed.extend(argv[1..].iter().map(|w| w.text.clone()));
+            }
+            _ => {}
+        }
+    }
+    for code in printed {
+        stdin_script_writes(&code, depth + 1, comments, false, sites);
+    }
+}
+
 struct Parser<'s> {
     src: Vec<char>,
     pos: usize,
@@ -317,6 +347,9 @@ impl Parser<'_> {
                 self.stdin_use.insert(done.serial, stdin);
                 if let Some(p) = pipe.as_ref() {
                     let left = self.slice(p.start, done.start);
+                    if stdin == StdinUse::Anywhere {
+                        stdin_script_writes(&left, self.depth, self.comments, true, self.sites);
+                    }
                     if let Some(site) = stdin.site(left) {
                         self.sites.push(site);
                     }
@@ -454,6 +487,9 @@ impl Parser<'_> {
             }
             if !h.quoted {
                 self.scan_expansions(&body);
+            }
+            if self.stdin_use.get(&h.serial) == Some(&StdinUse::Anywhere) {
+                stdin_script_writes(&body, self.depth, self.comments, false, self.sites);
             }
             if let Some(site) = self.stdin_use.get(&h.serial).and_then(|u| u.site(body)) {
                 self.sites.push(site);
