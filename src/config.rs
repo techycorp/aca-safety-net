@@ -257,9 +257,14 @@ const GIT_HOOK_DENY_RULES: &[(&str, &str)] = &[
             r#"|>[&|]?\s*["']?"#,
             home_git_config!(),
             r"|(\b(tee|cp|mv|ln|install|rsync|dd|truncate|perl)\b|\bsed\b.*\s-i).*",
-            r#"(\.git/(config|hooks)|"#,
+            r#"(\.git/(config|hooks)"#,
+            r#"|git\s+rev-parse\s+--git-(dir|common-dir)\s*\)["']?/(config|hooks)\b"#,
+            r"|git\s+rev-parse\s+--git-path\s+(config|hooks)\b|",
             home_git_config!(),
             ")",
+            // A .gitconfig copied or moved into the home dir itself.
+            r"|\b(cp|mv|ln|install|rsync)\b.*\.gitconfig\b.*\s",
+            r#"["']?(~|\$HOME|\$\{HOME\}|/Users/[^/\s"']+|/home/[^/\s"']+)/?["']?(\s|$)"#,
         ),
     ),
     (
@@ -291,7 +296,9 @@ const DEFAULT_DENY_RULES: &[(&str, &str, &str)] = &[
             redirect_target!(),
             r"(\.security-hook\.toml|(\.config|\})/aca-safety-net/config\.toml)",
             r"|(\b(tee|cp|mv|ln|install|rsync|dd|truncate|perl)\b|\bsed\b.*\s-i).*",
-            r"(\.security-hook\.toml|(\.config|\})/aca-safety-net/config\.toml)",
+            r"(\.security-hook\.toml|(\.config|\})/aca-safety-net/config\.toml",
+            // The config dir as a copy or move destination.
+            r#"|(\.config|\})/aca-safety-net/?["']?(\s|$))"#,
         ),
         CONFIG_FILE_REASON,
     ),

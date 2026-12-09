@@ -68,6 +68,7 @@ const HOOK_SKIP_VARS: &[&str] = &[
     "LEFTHOOK",
     "LEFTHOOK_EXCLUDE",
     "OVERCOMMIT_DISABLE",
+    "SKIP_SIMPLE_GIT_HOOKS",
 ];
 
 /// Hook frameworks' commands that remove their hooks from `.git/hooks`.
@@ -94,22 +95,34 @@ fn keeps_executable(mode: &str) -> bool {
             && digits.len() >= 3
             && digits[digits.len() - 3] % 2 == 1;
     }
+    // Symbolic: every part adds permissions, or sets them (`=`) leaving the
+    // owner's execute bit on when it touches the owner.
     !mode.is_empty()
         && mode.split(',').all(|part| {
+            let valid = |who: &str, perms: &str| {
+                who.chars().all(|c| "ugoa".contains(c))
+                    && perms.chars().all(|c| "rwxXst".contains(c))
+            };
+            if let Some((who, perms)) = part.split_once('=') {
+                let owner = who.is_empty() || who.contains(['u', 'a']);
+                return valid(who, perms) && (!owner || perms.contains('x'));
+            }
             let (who, perms) = part.split_once('+').unwrap_or(("-", ""));
-            who.chars().all(|c| "ugoa".contains(c))
-                && !perms.is_empty()
-                && perms.chars().all(|c| "rwxXst".contains(c))
+            valid(who, perms) && !perms.is_empty()
         })
 }
 
 /// The variable a command assigns (anywhere: prefixes, statements, nested
-/// scripts) or unsets that changes which git hooks run.
+/// scripts) that changes which git hooks run, or unsets when that moves git's
+/// global config. Unsetting a skip switch only turns hooks back on.
 fn hook_env_change(sites: &ExecSites) -> Option<&'static str> {
-    let vars = GIT_HOME_VARS.iter().chain(HOOK_SKIP_VARS);
     let unsets = sites.invocations(&["unset"], &[]);
-    vars.copied()
-        .find(|v| sites.assigns(&[v]) || unsets.iter().any(|inv| inv.argv.iter().any(|a| a == v)))
+    let unset = |v: &str| unsets.iter().any(|inv| inv.argv.iter().any(|a| a == v));
+    GIT_HOME_VARS
+        .iter()
+        .copied()
+        .find(|v| sites.assigns(&[v]) || unset(v))
+        .or_else(|| HOOK_SKIP_VARS.iter().copied().find(|v| sites.assigns(&[v])))
 }
 
 /// Builtins that run no hooks besides the read-only ones.
@@ -254,6 +267,7 @@ const READ_BUILTINS: &[&str] = &[
     "cat-file",
     "help",
     "status",
+    "stash",
 ];
 
 /// Commands that run hooks an agent must not route around.
@@ -961,8 +975,18 @@ mod tests {
             "npx husky uninstall",
             "prek uninstall",
             "git -c alias.g='!git' g commit -n -m x",
+            "SKIP_SIMPLE_GIT_HOOKS=1 git commit -m x",
+            "chmod a=r .git/hooks/pre-commit",
         ] {
             assert!(hook_bypass(cmd), "{cmd}");
+        }
+        for cmd in [
+            "chmod a=rwx .git/hooks/pre-commit",
+            "chmod u=rwx,go=rx .git/hooks/pre-commit",
+            "unset SKIP; git commit -m x",
+            "git stash push --no-verify",
+        ] {
+            assert!(!hook_bypass(cmd), "{cmd}");
         }
         for cmd in [
             "chmod 755 .git/hooks/pre-commit",

@@ -7,8 +7,18 @@ use crate::config::CompiledConfig;
 use crate::decision::Decision;
 use crate::shell::exec_sites::ExecSites;
 
+/// The target, and each word inside it, so a protected path wrapped in a
+/// substitution (`"$(realpath ~/.gitconfig)"`) is seen.
+fn candidates(target: &str) -> impl Iterator<Item = &str> {
+    std::iter::once(target).chain(
+        target
+            .split(|c: char| c.is_whitespace() || "()`\"'".contains(c))
+            .filter(|w| !w.is_empty()),
+    )
+}
+
 pub fn analyze_writes(sites: &ExecSites, config: &CompiledConfig) -> Decision {
-    for target in sites.write_targets() {
+    for target in sites.write_targets().flat_map(candidates) {
         if is_hook_config(target) {
             return Decision::block(
                 "self_config.write",
@@ -96,6 +106,7 @@ mod tests {
             r#"echo x >> "${XDG_CONFIG_HOME:-$HOME/.config}/aca-safety-net/config.toml""#,
             r#"echo x &> ".security-hook.toml""#,
             r#"echo x >& .security-hook.toml"#,
+            r#"bash -c "echo x > \$(realpath .security-hook.toml)""#,
         ] {
             let r = reason(cmd).unwrap_or_else(|| panic!("allowed: {cmd}"));
             assert!(r.contains("aca-safety-net config"), "{cmd}: {r}");
@@ -117,6 +128,10 @@ mod tests {
             r#"echo x > repo/.git/worktrees/w/config.worktree"#,
             r#"echo x > "$(git rev-parse --git-dir)/config""#,
             r#"echo x > $(git rev-parse --git-path hooks)/pre-commit"#,
+            r#"echo '[alias]' >> "$(readlink -f ~/.gitconfig)""#,
+            r#"echo x >> $(realpath ~/.gitconfig)"#,
+            r#"bash -c "echo x > \$(realpath .git/config)""#,
+            r#"echo x > `realpath .git/hooks/pre-commit`"#,
         ] {
             let r = reason(cmd).unwrap_or_else(|| panic!("allowed: {cmd}"));
             assert!(r.contains("git hooks"), "{cmd}: {r}");
@@ -135,6 +150,8 @@ mod tests {
             "git log > out; cat .git/config",
             "echo x > .git/hooks.md",
             "echo x > $F",
+            "echo x > $(mktemp)",
+            "git diff > \"$(git rev-parse --show-toplevel)/patch.diff\"",
         ] {
             assert_eq!(reason(cmd), None, "{cmd}");
         }
