@@ -1,0 +1,151 @@
+//! Shell redirects that write a protected file: the hook's own config, and
+//! (with `git.block_hook_bypass`) git config and hook files. Checks each
+//! redirect's target after quote removal, including redirects inside
+//! nested scripts (`bash -c "..."`), so quoting and escaping can't hide it.
+
+use crate::config::CompiledConfig;
+use crate::decision::Decision;
+use crate::shell::exec_sites::ExecSites;
+
+pub fn analyze_writes(sites: &ExecSites, config: &CompiledConfig) -> Decision {
+    for target in sites.write_targets() {
+        if is_hook_config(target) {
+            return Decision::block(
+                "self_config.write",
+                "Writes the aca-safety-net config; ask the user to edit it",
+            );
+        }
+        if config.raw.git.block_hook_bypass && is_git_hooks_file(target) {
+            return Decision::block(
+                "git.hook_bypass",
+                "Writes git config or a git hook, which can turn git hooks off; ask the user",
+            );
+        }
+    }
+    Decision::allow()
+}
+
+/// The hook's project or user config.
+fn is_hook_config(path: &str) -> bool {
+    path == ".security-hook.toml"
+        || path.ends_with("/.security-hook.toml")
+        || path.ends_with("/aca-safety-net/config.toml")
+}
+
+/// A repo's config or hooks, the user's global git config, or either
+/// computed with `git rev-parse`.
+fn is_git_hooks_file(path: &str) -> bool {
+    in_git_dir(path) || is_global_git_config(path) || computed_git_path(path)
+}
+
+fn in_git_dir(path: &str) -> bool {
+    path.match_indices(".git/").any(|(i, m)| {
+        let at_start = i == 0 || path.as_bytes()[i - 1] == b'/';
+        let rest = &path[i + m.len()..];
+        at_start
+            && (rest == "config"
+                || rest.ends_with("/config")
+                || rest.ends_with("config.worktree")
+                || rest == "hooks"
+                || rest.starts_with("hooks/"))
+    })
+}
+
+fn is_global_git_config(path: &str) -> bool {
+    let home = |dir: &str| {
+        matches!(dir, "~" | "$HOME" | "${HOME}")
+            || [("/Users/", 7), ("/home/", 6)].iter().any(|(p, n)| {
+                dir.starts_with(p) && !dir[*n..].is_empty() && !dir[*n..].contains('/')
+            })
+    };
+    let under_home = |suffix: &str| path.strip_suffix(suffix).is_some_and(home);
+    under_home("/.gitconfig")
+        || under_home("/.config/git/config")
+        || (path.contains("XDG_CONFIG_HOME") && path.ends_with("/git/config"))
+}
+
+fn computed_git_path(path: &str) -> bool {
+    path.contains("rev-parse")
+        && (path.contains("--git-path hooks")
+            || path.contains("--git-path config")
+            || ((path.contains("--git-dir") || path.contains("--git-common-dir"))
+                && (path.ends_with("/config") || path.contains("/hooks"))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+
+    fn blocked_with(cmd: &str, config: &CompiledConfig) -> Option<String> {
+        analyze_writes(&ExecSites::parse(cmd), config)
+            .block_info()
+            .map(|b| b.reason.clone())
+    }
+
+    fn reason(cmd: &str) -> Option<String> {
+        blocked_with(cmd, &Config::default().compile().unwrap())
+    }
+
+    #[test]
+    fn test_redirects_to_hook_config_blocked() {
+        for cmd in [
+            r#"bash -c "echo x > \"my repo/.security-hook.toml\"""#,
+            r#"echo x > \.security-hook.toml"#,
+            r#"echo x > $'/Users/joe/.config/aca-safety-net/config.toml'"#,
+            r#"echo x >> "${XDG_CONFIG_HOME:-$HOME/.config}/aca-safety-net/config.toml""#,
+            r#"echo x &> ".security-hook.toml""#,
+            r#"echo x >& .security-hook.toml"#,
+        ] {
+            let r = reason(cmd).unwrap_or_else(|| panic!("allowed: {cmd}"));
+            assert!(r.contains("aca-safety-net config"), "{cmd}: {r}");
+        }
+    }
+
+    #[test]
+    fn test_redirects_to_git_config_and_hooks_blocked() {
+        for cmd in [
+            r#"bash -c "echo '[core]' >> \"$HOME/.gitconfig\"""#,
+            r#"bash -c "echo x >> \$HOME/.gitconfig""#,
+            r#"bash -c "echo x > \"my repo/.git/config\"""#,
+            r#"bash -c "cat hook.sh > My\\ Repo/.git/hooks/pre-commit""#,
+            r#"echo x > \.git/config"#,
+            r#"echo x > \/Users/joe/.gitconfig"#,
+            r#"echo x > $'/Users/joe/.gitconfig'"#,
+            r#"echo x > "${XDG_CONFIG_HOME:-$HOME/.config}/git/config""#,
+            r#"echo x > ~/.config/git/config"#,
+            r#"echo x > repo/.git/worktrees/w/config.worktree"#,
+            r#"echo x > "$(git rev-parse --git-dir)/config""#,
+            r#"echo x > $(git rev-parse --git-path hooks)/pre-commit"#,
+        ] {
+            let r = reason(cmd).unwrap_or_else(|| panic!("allowed: {cmd}"));
+            assert!(r.contains("git hooks"), "{cmd}: {r}");
+        }
+    }
+
+    #[test]
+    fn test_other_redirects_allowed() {
+        for cmd in [
+            "echo x 2>&1 > out.txt",
+            "ls >&2",
+            "ls 2>&-",
+            "echo x > dotfiles/.gitconfig",
+            "echo x > notes/.git-config.md",
+            "cat .git/config > /tmp/x",
+            "git log > out; cat .git/config",
+            "echo x > .git/hooks.md",
+            "echo x > $F",
+        ] {
+            assert_eq!(reason(cmd), None, "{cmd}");
+        }
+    }
+
+    #[test]
+    fn test_git_paths_follow_the_hook_bypass_switch() {
+        let mut config = Config::default();
+        config.git.block_hook_bypass = false;
+        let config = config.compile().unwrap();
+        assert_eq!(blocked_with("echo x > .git/config", &config), None);
+        assert!(blocked_with("echo x > .security-hook.toml", &config).is_some());
+    }
+}

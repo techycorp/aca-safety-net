@@ -73,7 +73,10 @@ const HOOK_SKIP_VARS: &[&str] = &[
 /// Hook frameworks' commands that remove their hooks from `.git/hooks`.
 fn uninstalls_hooks(sites: &ExecSites) -> bool {
     sites
-        .invocations(&["pre-commit", "lefthook", "overcommit"], &[])
+        .invocations(
+            &["pre-commit", "prek", "lefthook", "overcommit", "husky"],
+            &[],
+        )
         .iter()
         .any(|inv| {
             inv.argv
@@ -82,9 +85,15 @@ fn uninstalls_hooks(sites: &ExecSites) -> bool {
         })
 }
 
-/// A `chmod` mode that only adds permissions (`+x`, `u+x`, `a+rx`), which
-/// can't stop a hook from running.
-fn only_adds(mode: &str) -> bool {
+/// A `chmod` mode that keeps a hook runnable: one that only adds permissions
+/// (`+x`, `u+x`, `a+rx`), or a numeric mode with the owner's execute bit.
+fn keeps_executable(mode: &str) -> bool {
+    if !mode.is_empty() && mode.chars().all(|c| c.is_ascii_digit()) {
+        let digits: Vec<u32> = mode.chars().filter_map(|c| c.to_digit(8)).collect();
+        return digits.len() == mode.len()
+            && digits.len() >= 3
+            && digits[digits.len() - 3] % 2 == 1;
+    }
     !mode.is_empty()
         && mode.split(',').all(|part| {
             let (who, perms) = part.split_once('+').unwrap_or(("-", ""));
@@ -131,24 +140,30 @@ fn is_hooks_path(word: &str) -> bool {
     })
 }
 
-/// `rm`, `unlink` or a `chmod` that can take permissions away, run on a hook
-/// file or the hooks dir; or a hook framework's uninstall.
+/// A hook path that git runs: not one of the `.sample` files git installs.
+fn is_live_hooks_path(word: &str) -> bool {
+    is_hooks_path(word) && !word.ends_with(".sample")
+}
+
+/// `rm`, `unlink`, `trash` or a `chmod` that can make a hook unrunnable,
+/// run on a live hook file or the hooks dir; or a hook framework's uninstall.
 fn removes_hook_file(sites: &ExecSites) -> bool {
     let hits = sites
-        .invocations(&["rm", "unlink", "chmod"], &[])
+        .invocations(&["rm", "unlink", "trash", "chmod"], &[])
         .into_iter()
-        .filter(|inv| inv.argv.iter().any(|a| is_hooks_path(a)));
+        .filter(|inv| inv.argv.iter().any(|a| is_live_hooks_path(a)));
     for inv in hits {
         if inv.name != "chmod" {
             return true;
         }
         let mode = inv.argv.iter().find(|a| {
-            !matches!(
-                a.as_str(),
-                "-R" | "-f" | "-v" | "-c" | "-h" | "-H" | "-L" | "-P"
-            )
+            !a.starts_with("--")
+                && !matches!(
+                    a.as_str(),
+                    "-R" | "-f" | "-v" | "-c" | "-h" | "-H" | "-L" | "-P"
+                )
         });
-        if !mode.is_some_and(|m| only_adds(m)) {
+        if !mode.is_some_and(|m| keeps_executable(m)) {
             return true;
         }
     }
@@ -260,9 +275,10 @@ fn is_hooks_key(kv: &str) -> bool {
 /// can append `--no-verify` or `-n`, which only the alias's expansion would
 /// show), or skips them itself. For a `!` alias, any git its shell runs.
 fn alias_skips_hooks(value: &str) -> bool {
+    // No subcommand: the call's arguments supply it.
     let git_skips = |words: &[&str]| {
         let (overrides, subcommand, args) = split_global(words);
-        subcommand.is_some_and(|s| HOOK_COMMANDS.contains(&s))
+        subcommand.is_none_or(|s| HOOK_COMMANDS.contains(&s))
             || hook_bypass(&overrides, subcommand, args).is_blocked()
     };
     if let Some(script) = value.strip_prefix('!') {
@@ -930,6 +946,31 @@ mod tests {
             "export HOME=/tmp/t && git init -q r",
             "HUSKY=0 npm ci",
             "SKIP=1 make && git log -n 1",
+        ] {
+            assert!(!hook_bypass(cmd), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn test_sixth_review_cases() {
+        for cmd in [
+            "chmod 644 .git/hooks/pre-commit",
+            "chmod 0644 .git/hooks/pre-commit",
+            "chmod -R 644 .git/hooks",
+            "trash .git/hooks/pre-commit",
+            "npx husky uninstall",
+            "prek uninstall",
+            "git -c alias.g='!git' g commit -n -m x",
+        ] {
+            assert!(hook_bypass(cmd), "{cmd}");
+        }
+        for cmd in [
+            "chmod 755 .git/hooks/pre-commit",
+            "chmod -R 755 .git/hooks",
+            "chmod --recursive +x .git/hooks",
+            "chmod 0700 .git/hooks/pre-push",
+            "rm -f .git/hooks/*.sample",
+            "rm .git/hooks/pre-commit.sample",
         ] {
             assert!(!hook_bypass(cmd), "{cmd}");
         }

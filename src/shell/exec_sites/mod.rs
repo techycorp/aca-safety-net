@@ -98,6 +98,8 @@ enum Site {
     Interp(String, InterpKind),
     /// A value assigned to a shell variable, for resolving `$NAME` in command position.
     Assign { name: String, value: Word },
+    /// The target of a redirect that writes a file.
+    Write(Word),
 }
 
 /// One place where a tool would run.
@@ -148,6 +150,15 @@ impl ExecSites {
         parser::parse_script_into(raw, 0, true, &mut sites);
         parser::parse_script_into(raw, 0, false, &mut sites);
         ExecSites { sites }
+    }
+
+    /// The quote-removed targets of every redirect that writes a file,
+    /// including those in nested scripts. Expansions are kept verbatim.
+    pub fn write_targets(&self) -> impl Iterator<Item = &str> {
+        self.sites.iter().filter_map(|s| match s {
+            Site::Write(w) => Some(w.text.as_str()),
+            _ => None,
+        })
     }
 
     /// Whether the command assigns any of the variables `names`.
@@ -293,7 +304,7 @@ fn match_site(site: &Site, name: &str, subcommands: &[&str], out: &mut Vec<Invoc
                 push_opaque(code, name, &hit, out);
             }
         }
-        Site::Assign { .. } => {}
+        Site::Assign { .. } | Site::Write(_) => {}
     }
 }
 
