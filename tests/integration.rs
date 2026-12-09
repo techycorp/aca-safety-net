@@ -1307,6 +1307,27 @@ fn test_hook_config_files_protected() {
     }
 }
 
+#[test]
+fn test_fd_duplication_is_not_a_write_to_hook_config() {
+    let dir = TempDir::new().unwrap();
+    let config = create_config(&dir, r#"sensitive_files = []"#);
+
+    for cmd in [
+        "ls x 2>&1; ls -l .security-hook.toml",
+        "make >&2 && wc -l ~/.config/aca-safety-net/config.toml",
+    ] {
+        assert_bash_allowed(&config, cmd);
+    }
+    for cmd in [
+        "ls 2>&1 > .security-hook.toml",
+        "echo x >.security-hook.toml",
+        "echo x &> ~/.config/aca-safety-net/config.toml",
+        "echo x >| .security-hook.toml",
+    ] {
+        assert_bash_blocked(&config, cmd, "aca-safety-net config");
+    }
+}
+
 // ── SSH keys ────────────────────────────────────────────────────────────────
 
 fn assert_bash_blocked(config: &std::path::Path, cmd: &str, expect: &str) {

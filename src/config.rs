@@ -223,7 +223,8 @@ const DEFAULT_DENY_RULES: &[(&str, &str, &str)] = &[
     ("Write", CONFIG_FILE_PATH_RE, CONFIG_FILE_REASON),
     (
         "Bash",
-        r"(>|\b(tee|cp|mv|ln|install|rsync|dd|truncate|perl)\b|\bsed\b.*\s-i).*(\.security-hook\.toml|\.config/aca-safety-net/config\.toml)",
+        // `>&N` duplicates a descriptor and writes no file.
+        r"(>[^&]|\b(tee|cp|mv|ln|install|rsync|dd|truncate|perl)\b|\bsed\b.*\s-i).*(\.security-hook\.toml|\.config/aca-safety-net/config\.toml)|>(\.security-hook\.toml|\.config/aca-safety-net/config\.toml)",
         CONFIG_FILE_REASON,
     ),
     // Container environment
