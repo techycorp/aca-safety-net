@@ -214,6 +214,7 @@ The command is parsed, not regex-matched:
 - **Obfuscation:** quote removal (`'infi''sical'`), backslash escapes, `$'\x69...'`, case (`Infisical`), paths (`/opt/bin/mise`, `=mise`), brace expansion (`{mise,x}`) and globs (`mis?`) are resolved before matching.
 - **Wrappers:** `sudo`, `timeout`, `nohup`, `xargs`, `find -exec`, `env`, `nice`, `strace`, `gdb --args`, `docker run|exec`, `kubectl exec`, `npx`/`uvx`/`pnpm dlx` (the package spec counts), `uv run`, `op run`, `mise exec`, `direnv exec`, `nix shell -c`, and more are looked through.
 - **Code strings:** `bash -c`, `eval`, `su -c`, `ssh host CMD`, `watch`, `trap`, `alias`, assignment values (`GIT_SSH_COMMAND=...`), `git -c alias.x=!...`, `ssh -o ProxyCommand=...`, `rsync -e`, `tar --to-command`, and similar are parsed as shell. Text piped or redirected into a shell (`... | sh`, `bash <<EOF`) is searched for the name anywhere. Interpreter code (`python -c`, `perl -e`, `awk`, `sed .../e`, ...) is blocked when it names the tool and can start a process.
+- **Writes to protected files** (the hook's own config, and git config and hooks): redirect targets are checked after quote removal, also inside `bash -c` scripts and substitutions (`> "$(realpath ~/.gitconfig)"`), and so are the file arguments of write commands (`tee`, `cp`, `mv`, `ln`, `install`, `rsync`, `dd`, `truncate`, `sed -i`, `perl -i`), including a copy into a `.git` dir. A one-line text rule (a `>` or a write command, then a protected path later on the line) also applies to every command, which covers shell code the parser can't read (`python -c "os.system(...)"`, `... | bash`); it also blocks a redirect followed by a mere mention of a protected path (`git log > out; cat .git/config`).
 - **Unknown wrappers:** `somewrapper direnv allow` is blocked when the tool is followed by one of its known subcommands (for mise, only the secret-exposing ones).
 - **Global flags:** flags before or between subcommands are skipped (`kubectl -n prod get secret`, `gcloud --project p secrets versions access`, `git -C repo reset --hard`). An unknown flag is tried both as a switch and as taking a value.
 - **Fail closed:** text that can't be parsed, or nests too deeply, is searched for the name anywhere, and the words after it are checked. Comments are checked both as comments and as code. A secret-printing CLI whose arguments can't be seen (`... | xargs gcloud auth`, a container image like `amazon/aws-cli`) is blocked.
@@ -249,6 +250,20 @@ The above are off with `[git] block_destructive = false`.
 - `git add .env` (blocks staging sensitive files; off with `[git] block_add_sensitive = false`)
 
 Combined short flags count (`git clean -fd`, `git push -fu origin main`, `git branch -d -f`).
+
+### Git Hook Bypass
+
+Agents may not skip or turn off git hooks. Blocked:
+
+- `--no-verify` and its abbreviations (`--no-v`...) on any git subcommand but the read-only ones (`grep`, `log`, `show`, `diff`, ...); `-n` on `commit` and `am`, also in clusters (`-anm`); `--no-post-rewrite` on `commit` and `rebase`.
+- `git -c` or `--config-env` overrides of `core.hooksPath`, `hook.*`, `include.path` or `includeIf.*.path`, and aliases that run a hook command (`commit`, `am`, `merge`, `pull`, `push`, `rebase`) or skip hooks.
+- `git config` writes to those keys at any scope, `git config --edit`, and section renames or removals of `core`, `hook`, `alias` or `include`.
+- `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`, `GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_n`, `GIT_CONFIG_VALUE_n` and `GIT_CONFIG_PARAMETERS` assignments.
+- `HOME` or `XDG_CONFIG_HOME` (set or unset), or a hook-framework skip switch (`SKIP`, `HUSKY`, `HUSKY_SKIP_HOOKS`, `LEFTHOOK`, `LEFTHOOK_EXCLUDE`, `OVERCOMMIT_DISABLE`, `SKIP_SIMPLE_GIT_HOOKS`), set in a command that runs git that may run hooks.
+- `rm`, `unlink`, `trash`, or a `chmod` that can make a hook unrunnable, on `.git/hooks` (git's `.sample` files are exempt); `pre-commit`, `prek`, `lefthook` or `husky` `uninstall`, and `overcommit --uninstall`.
+- Edit/Write of `.git/config`, `.git/hooks/*`, `~/.gitconfig` or `~/.config/git/config`, and shell writes to them (see [How Bash Commands Are Checked](#how-bash-commands-are-checked)).
+
+Off with `[git] block_hook_bypass = false`. Editing a repo's own tracked hook definitions (`.husky/`, `.pre-commit-config.yaml`) stays allowed. Known gaps are in [docs/backlog.md](docs/backlog.md).
 
 ### Dangerous rm Operations
 
