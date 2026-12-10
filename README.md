@@ -255,7 +255,7 @@ Combined short flags count (`git clean -fd`, `git push -fu origin main`, `git br
 
 Agents may not skip or turn off git hooks. Blocked:
 
-- `--no-verify` and its abbreviations (`--no-v`...) on any git subcommand but the read-only ones (`grep`, `log`, `show`, `diff`, ...); `-n` on `commit` and `am`, also in clusters (`-mn`); `--no-post-rewrite` on `commit` and `rebase`.
+- `--no-verify` and its abbreviations (`--no-v`...) on any git subcommand but the read-only ones (`grep`, `log`, `show`, `diff`, ...); `-n` on `commit` and `am`, also in clusters (`-anm`); `--no-post-rewrite` on `commit` and `rebase`.
 - `git -c` or `--config-env` overrides of `core.hooksPath`, `hook.*`, `include.path` or `includeIf.*.path`, and aliases that run a hook command (`commit`, `am`, `merge`, `pull`, `push`, `rebase`) or skip hooks.
 - `git config` writes to those keys at any scope, `git config --edit`, and section renames or removals of `core`, `hook`, `alias` or `include`.
 - `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`, `GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_n`, `GIT_CONFIG_VALUE_n` and `GIT_CONFIG_PARAMETERS` assignments.

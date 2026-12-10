@@ -56,7 +56,9 @@ Reported by the PR #4 reviews; the code before PR #4 had them too.
 
 - `git restore` or `git checkout` of `.security-hook.toml` (overwrites the
   [project config](glossary.md#project-config)); `rm -rf ~/.config`.
-- Quotes splitting a protected path (`.git/"config"`), a variable holding one
+- Quotes splitting a protected path inside shell code the parser can't read
+  (`echo 'echo x > .git/"config"' | bash`, `python -c`), where only the
+  one-line text rule applies; a variable holding one
   (`F=.git/config; echo x > $F`), and `cd .git && echo x > config`.
 - The global hooks directory: its path is in git config, which the hook
   doesn't read.
