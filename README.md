@@ -65,7 +65,7 @@ The hook sends each omp tool call to `aca-safety-net --agent omp`, which transla
 |----------|------------|
 | `bash` | `Bash`, with the tool's own `cwd` |
 | `read`, `write` | `Read`, `Write` (`path` as `file_path`) |
-| `edit` | `Edit`, once per target path |
+| `edit` | `Edit`, once per target path: `path`, `paths`, or each `@@:open PATH` line of a sloppy-mode `input` |
 | `grep`, `glob` | `Grep`, `Glob` |
 | `eval` (Python) | `Bash` running `python -c CODE`, plus each `!cmd`, `%magic` and `%%bash` cell body as a shell command |
 | `eval` (JavaScript) | `Bash` running `node -e CODE` |
