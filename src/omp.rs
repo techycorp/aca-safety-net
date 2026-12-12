@@ -31,7 +31,10 @@ pub fn translate(input: &HookInput) -> Result<Vec<HookInput>, String> {
             )])
         }
         "edit" => {
-            let targets = paths(args);
+            let mut targets = paths(args);
+            if targets.is_empty() {
+                targets = sloppy_paths(str_field(args, "input").unwrap_or_default());
+            }
             if targets.is_empty() {
                 return Err(format_changed(input, "has no `path` or `paths` field"));
             }
@@ -270,6 +273,23 @@ fn paths(args: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// The targets of a sloppy-mode edit: the path of every column-zero
+/// `@@:open PATH` line, JSON-quoted or bare. Only a payload whose first
+/// non-blank line is such a header is sloppy; any other gives none.
+fn sloppy_paths(input: &str) -> Vec<String> {
+    fn header(line: &str) -> Option<&str> {
+        line.strip_prefix("@@:open ").map(str::trim)
+    }
+    let mut lines = input.lines().skip_while(|l| l.trim().is_empty()).peekable();
+    if lines.peek().and_then(|l| header(l)).is_none() {
+        return Vec::new();
+    }
+    lines
+        .filter_map(header)
+        .map(|raw| serde_json::from_str::<String>(raw).unwrap_or_else(|_| raw.to_string()))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -335,6 +355,32 @@ mod tests {
     fn test_edit_single_path() {
         let calls = checked(&omp("edit", json!({ "path": "a" })));
         assert_eq!(calls[0].file_path(), Some("a"));
+    }
+
+    fn edit_targets(input: &str) -> Vec<String> {
+        checked(&omp("edit", json!({ "input": input })))
+            .iter()
+            .filter_map(|c| c.file_path().map(String::from))
+            .collect()
+    }
+
+    #[test]
+    fn test_sloppy_edit_checks_every_open_header() {
+        let input =
+            "@@:open a.rs\n@@:find\nx\n@@:rep\ny\n@@:open \"b c.rs\"\n@@:find\nx\n@@:rep\ny\n";
+        assert_eq!(edit_targets(input), vec!["a.rs", "b c.rs"]);
+    }
+
+    #[test]
+    fn test_sloppy_edit_escaped_header_is_content() {
+        let input = "@@:open a.rs\n@@:find\n\\@@:open b.rs\n@@:rep\ny\n";
+        assert_eq!(edit_targets(input), vec!["a.rs"]);
+    }
+
+    #[test]
+    fn test_edit_not_starting_with_open_header_is_refused() {
+        let input = "*** Begin Patch\n*** Update File: .env\n@@\n-a\n+b\n@@:open a.rs\n";
+        assert!(refusal("edit", json!({ "input": input })).contains("no `path` or `paths` field"));
     }
 
     #[test]
