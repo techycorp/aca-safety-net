@@ -69,6 +69,13 @@ fn edit_any_sensitive_path_blocked() {
 }
 
 #[test]
+fn sloppy_edit_any_sensitive_path_blocked() {
+    let edit = |target: &str| json!({ "input": format!("@@:open /work/a.rs\n@@:find\nx\n@@:rep\ny\n@@:open {target}\n@@:find\nx\n@@:rep\ny\n") });
+    assert_blocked("edit", edit("/work/.env"));
+    assert_allowed("edit", edit("/work/b.rs"));
+}
+
+#[test]
 fn bash_rules_apply() {
     assert_blocked("bash", json!({ "command": "cat .env" }));
     assert_blocked("bash", json!({ "command": "printenv" }));
