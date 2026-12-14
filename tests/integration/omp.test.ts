@@ -297,6 +297,8 @@ describe("omp edits", () => {
 					"e.txt": "echo\n",
 					"f.txt": "foxtrot\n",
 					"g.txt": "golf\n",
+					"h.txt": "hotel\n",
+					"i j.txt": "india\n",
 				},
 				hooks: { "probe.ts": PROBE_HOOK },
 				turns: [
@@ -307,6 +309,11 @@ describe("omp edits", () => {
 							arguments: {
 								input: '@@:open a.txt\n@@:find\nalpha\n@@:rep\nalpha-edited\n@@:open "b c.txt"\n@@:find\nbravo\n@@:rep\nbravo-edited\n',
 							},
+						},
+						{
+							id: "indented",
+							name: "edit",
+							arguments: { input: '@@:open h.txt\n@@:find\nhotel\n@@:rep\nhotel-edited\n  @@:open "i j.txt"\n' },
 						},
 					],
 					[{ id: "backslash", name: "edit", arguments: { input: "@@:open c.txt\n@@:find\ngamma\n@@:after\n\\@@:open d.txt\n" } }],
@@ -332,6 +339,10 @@ describe("omp edits", () => {
 			expect(run.files.get("a.txt")).toBe("alpha-edited\n");
 			expect(run.files.get("b c.txt")).toBe("bravo-edited\n");
 			expect(Object.keys(probeOf(run, "headers").input)).toStrictEqual(["input"]);
+
+			resultOf(run, "indented");
+			expect(run.files.get("h.txt")).toBe('hotel-edited\n  @@:open "i j.txt"\n');
+			expect(run.files.get("i j.txt")).toBe("india\n");
 
 			resultOf(run, "backslash");
 			expect(run.files.get("c.txt")).toBe("gamma\n@@:open d.txt\n");
