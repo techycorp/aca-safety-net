@@ -47,17 +47,13 @@ bench:
 doc:
 	cargo doc --open
 
-# Full CI check: fmt, lint, test, vendor claims manifest
-ci: fmt-check lint test vendor-claims
+# Full CI check: fmt, lint, the cargo tests (git included), the omp tests
+ci: fmt-check lint test test-omp
 
-# Check vendor-claims.toml against the repo
-vendor-claims:
-	@command -v vending-machine >/dev/null || { echo "vending-machine not installed: clone techycorp/vending-machine and run just install" >&2; exit 1; }
-	vending-machine check
-
-# Run the vendor tests against the installed oh-my-pi (omp)
-vendor-test:
-	bun test tests/vendor
+# Run the integration tests against the installed oh-my-pi (omp); fails when omp, bun or python is missing
+test-omp:
+	@for tool in bun omp python; do command -v "$tool" >/dev/null || { echo "test-omp: $tool is not on PATH" >&2; exit 1; }; done
+	bun test tests/integration
 
 # Install binary and config to user directories
 install: release test
