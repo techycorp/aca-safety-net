@@ -263,4 +263,72 @@ describe("omp edits", () => {
 		},
 		testTimeout(2),
 	);
+
+	// Fact:     a sloppy-mode edit (omp 19.5 default) names each target as a column-zero @@:open PATH line, PATH bare or
+	//           JSON-quoted; a line starting with a backslash is content; a payload whose first line is not such a
+	//           header is another form
+	// Relied on by: src/omp.rs sloppy_paths, which the edit translation falls back to because the event has no path or paths
+	// Scope:    default settings
+	// Fails if: an indented header opened a file, a backslash row opened d.txt, or the apply-patch payload were read as
+	//           sloppy: the file contents below would differ
+	test(
+		"omp sloppy edits must open each column-zero @@:open target and treat other rows as content or another form",
+		async () => {
+			const run = await runOmp({
+				files: {
+					"a.txt": "alpha\n",
+					"b c.txt": "bravo\n",
+					"c.txt": "gamma\n",
+					"d.txt": "delta\n",
+					"e.txt": "echo\n",
+					"f.txt": "foxtrot\n",
+					"g.txt": "golf\n",
+				},
+				hooks: { "probe.ts": PROBE_HOOK },
+				turns: [
+					[
+						{
+							id: "headers",
+							name: "edit",
+							arguments: {
+								input: '@@:open a.txt\n@@:find\nalpha\n@@:rep\nalpha-edited\n@@:open "b c.txt"\n@@:find\nbravo\n@@:rep\nbravo-edited\n',
+							},
+						},
+					],
+					[{ id: "backslash", name: "edit", arguments: { input: "@@:open c.txt\n@@:find\ngamma\n@@:after\n\\@@:open d.txt\n" } }],
+					[
+						{
+							id: "apply-patch",
+							name: "edit",
+							arguments: { input: "*** Begin Patch\n*** Update File: e.txt\n@@\n-echo\n+echo-edited\n*** End Patch\n" },
+						},
+						{
+							id: "late-header",
+							name: "edit",
+							arguments: {
+								input:
+									"*** Begin Patch\n*** Update File: g.txt\n@@\n-golf\n+golf-edited\n*** End Patch\n@@:open f.txt\n@@:find\nfoxtrot\n@@:rep\nfoxtrot-edited\n",
+							},
+						},
+					],
+				],
+			});
+
+			resultOf(run, "headers");
+			expect(run.files.get("a.txt")).toBe("alpha-edited\n");
+			expect(run.files.get("b c.txt")).toBe("bravo-edited\n");
+			expect(Object.keys(probeOf(run, "headers").input)).toStrictEqual(["input"]);
+
+			resultOf(run, "backslash");
+			expect(run.files.get("c.txt")).toBe("gamma\n@@:open d.txt\n");
+			expect(run.files.get("d.txt")).toBe("delta\n");
+
+			resultOf(run, "apply-patch");
+			expect(run.files.get("e.txt")).toBe("echo-edited\n");
+			expect(Object.keys(probeOf(run, "apply-patch").input)).toStrictEqual(["input"]);
+			resultOf(run, "late-header");
+			expect(run.files.get("f.txt")).toBe("foxtrot\n");
+		},
+		testTimeout(1),
+	);
 });
