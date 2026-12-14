@@ -1,6 +1,7 @@
-//! Claims about git's hook-skipping options that the `git.hook_bypass` rule
-//! (src/rules/git.rs) relies on. Real tier: runs the `git` on PATH in a
-//! throwaway repo. Run with `cargo test --test claim_git_hooks -- --ignored`.
+//! What git's hook-skipping options do, as the `git.hook_bypass` rule
+//! (src/rules/git.rs) relies on. Runs the `git` on PATH in throwaway repos,
+//! with a scratch HOME and global config; fails (`git must be on PATH`) when
+//! git is missing. Part of `cargo test`; alone: `cargo test --test git_hooks`.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -47,10 +48,16 @@ impl Repo {
         self.dir.path().join("r")
     }
 
+    /// Clears the repo-locating variables a git hook running the suite would
+    /// pass down, so git acts on the throwaway repo only.
     fn git(&self, args: &[&str], cwd: &Path) -> Output {
         Command::new("git")
             .args(args)
             .current_dir(cwd)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_INDEX_FILE")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_CONFIG_PARAMETERS")
             .env("HOME", self.home())
             .env("GIT_CONFIG_GLOBAL", self.home().join("gitconfig"))
             .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -102,7 +109,6 @@ const COMMIT_MESSAGE_CLUSTER: &str = "-mn";
 //           flags in the cluster (-F, -c, -C, -t, -u, -S); the rule stops at them too.
 // Control:  `git commit -n -m x` in the same repo skips the hook and makes commit `x`.
 #[test]
-#[ignore = "real tier: runs git"]
 fn git_commit_must_run_the_pre_commit_hook_for_dash_mn() {
     let repo = Repo::new(&["pre-commit"]);
 
@@ -129,7 +135,6 @@ const MERGE_REBASE_FLAG: &str = "-n";
 // Control:  the same merge and rebase with --no-verify succeed (a two-parent HEAD; b rebased
 //           onto master).
 #[test]
-#[ignore = "real tier: runs git"]
 fn git_merge_and_rebase_must_run_their_hooks_for_dash_n() {
     let repo = Repo::new(&["pre-merge-commit", "pre-rebase"]);
     repo.ok(&["switch", "-q", "-c", "b"], &repo.path());
@@ -180,7 +185,6 @@ const SHORT_PREFIXES: &[&str] = &["--n", "--no", "--no-"];
 //           --no-verify): no "ambiguous option" error, so the stderr assertion fails.
 // Control:  the full --no-verify is neither ambiguous nor unknown for any of them.
 #[test]
-#[ignore = "real tier: runs git"]
 fn git_must_refuse_prefixes_shorter_than_no_v_as_ambiguous() {
     let repo = Repo::new(&[]);
     let subcommands = ["commit", "push", "merge", "pull", "rebase", "am"];

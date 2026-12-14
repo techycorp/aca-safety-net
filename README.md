@@ -63,7 +63,7 @@ The hook sends each omp tool call to `aca-safety-net --agent omp`, which transla
 
 | omp tool | Checked as |
 |----------|------------|
-| `bash` | `Bash`, with the tool's own `cwd` |
+| `bash` | `Bash`, in the session cwd (omp's `bash` takes no `cwd` since omp 19.3.0, and ignores one) |
 | `read`, `write` | `Read`, `Write` (`path` as `file_path`) |
 | `edit` | `Edit`, once per target path: `path`, `paths`, or each `@@:open PATH` line of a sloppy-mode `input` |
 | `grep`, `glob` | `Grep`, `Glob` |
@@ -73,7 +73,7 @@ The hook sends each omp tool call to `aca-safety-net --agent omp`, which transla
 
 The hook fails closed: a missing binary, a crash, a timeout or unparseable input blocks the call. So does a call to one of the tools above without the field the table relies on (`command`, `path`, `paths`, `code`), or an `eval` in a language other than `py` or `js`: omp's format changed, and the block says aca-safety-net needs an update. An ask decision opens omp's confirm dialog. omp's `--no-extensions` flag, or removing the hook file, turns the protection off.
 
-The translation above is checked against the real omp by vendor tests (`tests/vendor/omp.test.ts`, run with `just vendor-test`; they need `bun`, `python` and an npm install of omp, found through the `omp` on PATH or `OMP_PACKAGE_DIR`). They skip when omp is a standalone executable.
+What the translation relies on about omp (tool and input names, hook events, edit forms, Python magics) is checked against the installed omp by integration tests (`tests/integration/omp.test.ts`, run with `just test-omp`, part of `just ci`). They run the `omp` on PATH against a scripted model in a scratch HOME, and fail when `omp`, `bun` or `python` is missing.
 
 ## Configuration
 
@@ -520,10 +520,11 @@ This is static analysis only - it cannot execute commands to determine their act
 ## Development
 
 ```bash
-just test      # Run tests
+just test      # Run the cargo tests (the git tests need git)
+just test-omp  # Run the omp integration tests (need omp, bun, python)
 just release   # Build release
 just install   # Build and install
-just ci        # Full CI check (fmt, lint, test)
+just ci        # Full CI check (fmt, lint, test, test-omp)
 ```
 
 ## License

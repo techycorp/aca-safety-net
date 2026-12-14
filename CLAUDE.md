@@ -42,9 +42,14 @@ cat /home/user/.env
 - Build release: `just release`
 - **Install: `just install`** (NEVER manually cp the binary - always use this command)
 - Full CI check: `just ci`
-- Real-git claim tests (`tests/claim_*.rs`, `#[ignore]`, not part of `just ci`):
-  `cargo test --test claim_git_hooks -- --ignored`. They run the `git` on PATH in
-  throwaway repos with a scratch HOME and global config.
+- `tests/git_hooks.rs` runs the `git` on PATH in throwaway repos with a scratch
+  HOME and global config, as part of `just test` and `just ci`; it fails when git
+  is missing.
+- `just test-omp` (part of `just ci`) runs `tests/integration/omp.test.ts` against
+  the installed omp; it fails when omp, bun or python is missing.
+- `tests/git_old_path.rs` and `tests/git_send_pack.rs` are opt-in (`#[ignore]`),
+  for stopped rules ([backlog](docs/backlog.md)):
+  `cargo test --test git_old_path --test git_send_pack -- --ignored`.
 
 ## Working in this repo
 

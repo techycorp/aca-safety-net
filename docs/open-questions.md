@@ -5,8 +5,8 @@
 - [`project config`](glossary.md#project-config): a repo's `.security-hook.toml`.
 
 Q1. Resume the stopped `hook bypass` rules that the dotfiles global git hooks rely on?
-    Problem: the user stopped this work before any rule code was written. Three gaps stay open: git invoked as `/usr/bin/git`, `git send-pack`, and writes to the global hooks and `/opt/homebrew/etc/gitconfig`. Their two claim tests exist but are uncommitted (details in [backlog.md](backlog.md#stopped-rules-the-dotfiles-global-git-hooks-rely-on)).
-    a) resume as one PR from master, with the two claim tests committed alongside
+    Problem: the user stopped this work before any rule code was written. Three gaps stay open: git invoked as `/usr/bin/git`, `git send-pack`, and writes to the global hooks and `/opt/homebrew/etc/gitconfig`. Their two tests are committed as opt-in tests outside `just ci`, [`tests/git_old_path.rs`](../tests/git_old_path.rs) and [`tests/git_send_pack.rs`](../tests/git_send_pack.rs) (details in [backlog.md](backlog.md#stopped-rules-the-dotfiles-global-git-hooks-rely-on)).
+    a) resume as one PR from master, moving the two tests into `just ci`
     b) resume one rule per PR
     c) leave them out
     **Recommended: a.** The global hooks are live, so these gaps are open on this Mac today; one small PR keeps the review to a single round.
