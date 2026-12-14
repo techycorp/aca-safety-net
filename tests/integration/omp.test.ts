@@ -203,12 +203,14 @@ describe("omp tool inputs", () => {
 				files,
 				turns: [
 					[{ id: "pwd-sub", name: "bash", arguments: { command: "pwd", cwd: "sub" } }],
+					[{ id: "pwd-usr", name: "bash", arguments: { command: "pwd", cwd: "/usr" } }],
 					[{ id: "pwd", name: "bash", arguments: { command: "pwd" } }],
 				],
 			});
 			const firstLine = (id: string): unknown => realPath(resultOf(run, id).split("\n")[0]);
 			expect(firstLine("pwd")).toBe(realPath(run.work));
 			expect(firstLine("pwd-sub")).toBe(realPath(run.work));
+			expect(firstLine("pwd-usr")).toBe(realPath(run.work));
 		},
 		testTimeout(1),
 	);
