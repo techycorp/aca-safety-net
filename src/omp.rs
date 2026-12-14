@@ -15,7 +15,7 @@ pub fn translate(input: &HookInput) -> Result<Vec<HookInput>, String> {
     match input.tool_name.as_str() {
         "bash" => {
             let command = required(input, "command")?;
-            Ok(vec![bash(input, command, bash_cwd(input))])
+            Ok(vec![bash(input, command)])
         }
         "read" => {
             let path = required(input, "path")?;
@@ -77,21 +77,10 @@ fn claude(input: &HookInput, tool: &str, tool_input: Value) -> HookInput {
     }
 }
 
-fn bash(input: &HookInput, command: &str, cwd: Option<String>) -> HookInput {
-    HookInput {
-        cwd,
-        ..claude(input, "Bash", json!({ "command": command }))
-    }
-}
-
-/// The bash tool's own `cwd`, resolved against the session's.
-fn bash_cwd(input: &HookInput) -> Option<String> {
-    match (str_field(&input.tool_input, "cwd"), &input.cwd) {
-        (Some(dir), _) if dir.starts_with('/') => Some(dir.to_string()),
-        (Some(dir), Some(base)) => Some(format!("{}/{}", base.trim_end_matches('/'), dir)),
-        (Some(dir), None) => Some(dir.to_string()),
-        (None, base) => base.clone(),
-    }
+/// A shell command checked in the session cwd: omp's bash tool takes no `cwd`
+/// (since omp 19.3.0) and ignores one if sent.
+fn bash(input: &HookInput, command: &str) -> HookInput {
+    claude(input, "Bash", json!({ "command": command }))
 }
 
 fn path_tool(input: &HookInput, tool: &str) -> Vec<HookInput> {
@@ -121,14 +110,9 @@ fn generic(input: &HookInput) -> Vec<HookInput> {
 /// and magic in a Python cell does.
 fn eval(input: &HookInput) -> Result<Vec<HookInput>, String> {
     let code = required(input, "code")?;
-    let cwd = input.cwd.clone();
     match str_field(&input.tool_input, "language") {
-        Some("js") => Ok(vec![bash(
-            input,
-            &format!("node -e {}", shell_quote(code)),
-            cwd,
-        )]),
-        Some("py") | None => Ok(python_cell(input, code, cwd)),
+        Some("js") => Ok(vec![bash(input, &format!("node -e {}", shell_quote(code)))]),
+        Some("py") | None => Ok(python_cell(input, code)),
         Some(other) => Err(format_changed(
             input,
             &format!("has unknown language `{other}`"),
@@ -136,17 +120,13 @@ fn eval(input: &HookInput) -> Result<Vec<HookInput>, String> {
     }
 }
 
-fn python_cell(input: &HookInput, code: &str, cwd: Option<String>) -> Vec<HookInput> {
-    let mut calls = vec![bash(
-        input,
-        &format!("python -c {}", shell_quote(code)),
-        cwd.clone(),
-    )];
+fn python_cell(input: &HookInput, code: &str) -> Vec<HookInput> {
+    let mut calls = vec![bash(input, &format!("python -c {}", shell_quote(code)))];
     calls.extend(
         ipython_effects(code)
             .into_iter()
             .map(|effect| match effect {
-                Effect::Shell(command) => bash(input, &command, cwd.clone()),
+                Effect::Shell(command) => bash(input, &command),
                 Effect::WriteFile { path, content } => claude(
                     input,
                     "Write",
@@ -312,18 +292,22 @@ mod tests {
     }
 
     #[test]
-    fn test_bash_maps_command_and_relative_cwd() {
-        let calls = checked(&omp("bash", json!({ "command": "ls", "cwd": "sub" })));
+    fn test_bash_maps_command_in_the_session_cwd() {
+        let calls = checked(&omp("bash", json!({ "command": "ls" })));
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].tool_name, "Bash");
         assert_eq!(calls[0].command(), Some("ls"));
-        assert_eq!(calls[0].cwd.as_deref(), Some("/work/sub"));
+        assert_eq!(calls[0].cwd.as_deref(), Some("/work"));
     }
 
+    /// omp ignores a bash `cwd` field and runs in the session cwd
+    /// (tests/integration/omp.test.ts), so the check must too.
     #[test]
-    fn test_bash_absolute_cwd() {
-        let calls = checked(&omp("bash", json!({ "command": "ls", "cwd": "/tmp" })));
-        assert_eq!(calls[0].cwd.as_deref(), Some("/tmp"));
+    fn test_bash_ignores_a_cwd_field() {
+        for dir in ["sub", "/tmp"] {
+            let calls = checked(&omp("bash", json!({ "command": "ls", "cwd": dir })));
+            assert_eq!(calls[0].cwd.as_deref(), Some("/work"), "cwd field {dir}");
+        }
     }
 
     #[test]

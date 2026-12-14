@@ -80,7 +80,19 @@ fn bash_rules_apply() {
     assert_blocked("bash", json!({ "command": "cat .env" }));
     assert_blocked("bash", json!({ "command": "printenv" }));
     assert_blocked("bash", json!({ "command": "infisical export" }));
-    assert_allowed("bash", json!({ "command": "ls -la", "cwd": "src" }));
+    assert_allowed("bash", json!({ "command": "ls -la" }));
+}
+
+/// omp runs bash in the session cwd whatever `cwd` field the call carries
+/// (tests/integration/omp.test.ts), so a `cwd` field can't move the check.
+#[test]
+fn bash_is_checked_in_the_session_cwd_not_a_cwd_field() {
+    assert_blocked("bash", json!({ "command": "rm -rf /srv/app/data" }));
+    assert_blocked(
+        "bash",
+        json!({ "command": "rm -rf /srv/app/data", "cwd": "/srv/app" }),
+    );
+    assert_allowed("bash", json!({ "command": "rm -rf /work/build" }));
 }
 
 #[test]

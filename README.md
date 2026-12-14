@@ -63,7 +63,7 @@ The hook sends each omp tool call to `aca-safety-net --agent omp`, which transla
 
 | omp tool | Checked as |
 |----------|------------|
-| `bash` | `Bash`, with the tool's own `cwd` |
+| `bash` | `Bash`, in the session cwd (omp's `bash` takes no `cwd` since omp 19.3.0, and ignores one) |
 | `read`, `write` | `Read`, `Write` (`path` as `file_path`) |
 | `edit` | `Edit`, once per target path: `path`, `paths`, or each `@@:open PATH` line of a sloppy-mode `input` |
 | `grep`, `glob` | `Grep`, `Glob` |
