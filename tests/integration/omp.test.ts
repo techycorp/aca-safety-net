@@ -1,0 +1,266 @@
+/**
+ * What the installed oh-my-pi (omp) does, for the facts the omp hook
+ * (`omp/aca-safety-net.ts`) and `src/omp.rs` rely on. Each test runs the omp
+ * on PATH against a scripted model (`omp/harness.ts`) and reads what reached
+ * the hook and the tool results omp sent back.
+ *
+ * Run with `just test-omp` (part of `just ci`). Every test runs, and fails
+ * when omp, bun or python is missing. Assertions read only tool results, hook
+ * records and files, never the scripted tool-call arguments; expected outputs
+ * are computed by the code that runs, so their text isn't in the input.
+ */
+import { describe, expect, test } from "bun:test";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { type OmpRun, PROBE_HOOK, type ProbeRecord, RUN_TIMEOUT_MS, runOmp, testTimeout } from "./omp/harness";
+
+/** This call's tool result, after checking the run ended cleanly and omp answered the call. */
+const resultOf = (run: OmpRun, id: string): string => {
+	expect({ code: run.code, signal: run.signal, stderr: run.code === 0 ? "" : run.stderr }).toStrictEqual({
+		code: 0,
+		signal: null,
+		stderr: "",
+	});
+	const result = run.results.get(id);
+	expect(result).toBeString();
+	return result as string;
+};
+
+/** What the probe hook saw for this call. */
+const probeOf = (run: OmpRun, id: string): ProbeRecord => {
+	const seen = run.probe.find((record) => record.toolCallId === id);
+	expect(seen).toBeDefined();
+	return seen as ProbeRecord;
+};
+
+const validationError = (tool: string, field: string): RegExp =>
+	new RegExp(`Validation failed for tool "${tool}":\\n\\s+- ${field}:`);
+
+test("omp, bun and python must be installed", () => {
+	expect({ omp: Bun.which("omp"), bun: Bun.which("bun"), python: Bun.which("python") }).toStrictEqual({
+		omp: expect.any(String),
+		bun: expect.any(String),
+		python: expect.any(String),
+	});
+	const home = fs.mkdtempSync(path.join(os.tmpdir(), "aca-omp-version-"));
+	try {
+		const version = Bun.spawnSync(["omp", "--version"], {
+			env: { PATH: process.env.PATH ?? "", HOME: home },
+			stdin: "ignore",
+			timeout: RUN_TIMEOUT_MS,
+			killSignal: "SIGKILL",
+		});
+		const text = version.stdout.toString().trim();
+		console.log(`omp under test: ${text}`);
+		expect(text).toMatch(/^omp\/\d+\.\d+\.\d+/);
+	} finally {
+		fs.rmSync(home, { recursive: true, force: true });
+	}
+});
+
+describe("omp hooks", () => {
+	// Fact:     a tool_call hook event carries the tool name as toolName and its arguments as input, and the hook context carries the session cwd
+	// Fails if: omp renamed toolName/input or dropped ctx.cwd: the recorded fields would be undefined
+	// Scope:    the session cwd comes from --cwd and differs from the process cwd, so the two can't be confused
+	test(
+		"omp must pass the tool name, input and session cwd to tool_call hooks",
+		async () => {
+			const run = await runOmp({
+				hooks: { "probe.ts": PROBE_HOOK },
+				turns: [[{ id: "call-558", name: "bash", arguments: { command: "printf 'aca-%s' 558", timeout: 9 } }]],
+			});
+			expect(resultOf(run, "call-558")).toContain("aca-558");
+			const seen = probeOf(run, "call-558");
+			expect(seen.toolName).toBe("bash");
+			expect(seen.input).toStrictEqual({ command: "printf 'aca-%s' 558", timeout: 9 });
+			expect(seen.cwd).toBe(run.work);
+		},
+		testTimeout(1),
+	);
+
+	// Fact:     a hook that throws or returns { block: true, reason } stops the tool call and shows the reason to the model
+	// Fails if: omp ran the tool anyway, or swallowed the reason: side.txt would exist, or the tool result would lack the reason
+	// Control:  a hook that returns nothing lets the same call run and create side.txt
+	test(
+		"omp must stop a tool call when a hook blocks it or throws",
+		async () => {
+			const touch = [[{ id: "call-566", name: "bash", arguments: { command: "touch side.txt" } }]];
+			const blocked = await runOmp({
+				hooks: {
+					"block.ts": `export default function (pi) { pi.on("tool_call", async () => ({ block: true, reason: ["aca", "block", "reason"].join("-") })); }\n`,
+				},
+				turns: touch,
+			});
+			expect(resultOf(blocked, "call-566")).toContain("aca-block-reason");
+			expect(blocked.files.has("side.txt")).toBe(false);
+
+			const thrown = await runOmp({
+				hooks: {
+					"throw.ts": `export default function (pi) { pi.on("tool_call", async () => { throw new Error(["aca", "hook", "crash"].join("-")); }); }\n`,
+				},
+				turns: touch,
+			});
+			expect(resultOf(thrown, "call-566")).toContain("aca-hook-crash");
+			expect(thrown.files.has("side.txt")).toBe(false);
+
+			const allowed = await runOmp({
+				hooks: { "allow.ts": `export default function (pi) { pi.on("tool_call", async () => undefined); }\n` },
+				turns: touch,
+			});
+			expect(resultOf(allowed, "call-566")).not.toContain("aca-");
+			expect(allowed.files.has("side.txt")).toBe(true);
+		},
+		testTimeout(3),
+	);
+
+	// Fact:     hook files in ~/.omp/agent/hooks/pre/ load in every session unless extensions are disabled
+	// Fails if: omp stopped looking in that directory: the probe records nothing; or --no-extensions still loaded it: the probe records the call
+	// Control:  the --no-extensions run answers the call (exit 0, its tool result present), so an empty probe means the hook didn't load
+	test(
+		"omp must load hook files from ~/.omp/agent/hooks/pre unless extensions are disabled",
+		async () => {
+			const turns = [[{ id: "call-567", name: "bash", arguments: { command: "printf 'aca-%s' 567" } }]];
+			const loaded = await runOmp({ hooks: { "probe.ts": PROBE_HOOK }, turns });
+			expect(resultOf(loaded, "call-567")).toContain("aca-567");
+			expect(probeOf(loaded, "call-567").toolName).toBe("bash");
+
+			const disabled = await runOmp({ hooks: { "probe.ts": PROBE_HOOK }, turns, args: ["--no-extensions"] });
+			expect(resultOf(disabled, "call-567")).toContain("aca-567");
+			expect(disabled.probe).toStrictEqual([]);
+		},
+		testTimeout(2),
+	);
+});
+
+describe("omp tool inputs", () => {
+	const files = { "a.txt": "alpha\n", "sub/s.txt": "alpha\n" };
+
+	// Fact:     bash takes command; read takes path; write takes path and content; grep takes pattern and optional path; glob takes optional path
+	// Fails if: omp renamed a field (say path to file_path): the hook's name would come back as a validation error, or the Claude Code name would run
+	// Scope:    wrongly typed values are not checked: omp 19.5 coerces them (content 1 reaches the hook as "1")
+	test(
+		"omp tools must name their inputs command, path, content and pattern",
+		async () => {
+			const run = await runOmp({
+				files,
+				turns: [
+					[
+						{ id: "bash", name: "bash", arguments: { command: "printf 'aca-%s' bash" } },
+						{ id: "read", name: "read", arguments: { path: "a.txt" } },
+						{ id: "write", name: "write", arguments: { path: "w.txt", content: "x" } },
+						{ id: "grep", name: "grep", arguments: { pattern: "alph" } },
+						{ id: "grep-path", name: "grep", arguments: { pattern: "alph", path: "sub" } },
+						{ id: "glob", name: "glob", arguments: {} },
+						{ id: "glob-path", name: "glob", arguments: { path: "sub/*" } },
+						{ id: "bash-cmd", name: "bash", arguments: { cmd: "printf x" } },
+						{ id: "read-file_path", name: "read", arguments: { file_path: "a.txt" } },
+						{ id: "write-file_path", name: "write", arguments: { file_path: "w2.txt", content: "x" } },
+						{ id: "grep-regex", name: "grep", arguments: { regex: "alph" } },
+					],
+				],
+			});
+			expect(resultOf(run, "bash")).toContain("aca-bash");
+			expect(resultOf(run, "read")).toContain("alpha");
+			expect(resultOf(run, "write")).not.toMatch(/Validation failed/);
+			expect(run.files.get("w.txt")).toBe("x");
+			expect(resultOf(run, "grep")).toContain("a.txt");
+			expect(resultOf(run, "grep-path")).toContain("s.txt");
+			expect(resultOf(run, "grep-path")).not.toContain("a.txt");
+			expect(resultOf(run, "glob")).toContain("a.txt");
+			expect(resultOf(run, "glob-path")).toContain("s.txt");
+			expect(resultOf(run, "glob-path")).not.toContain("a.txt");
+
+			expect(resultOf(run, "bash-cmd")).toMatch(validationError("bash", "command"));
+			expect(resultOf(run, "read-file_path")).toMatch(validationError("read", "path"));
+			expect(resultOf(run, "write-file_path")).toMatch(validationError("write", "path"));
+			expect(run.files.has("w2.txt")).toBe(false);
+			expect(resultOf(run, "grep-regex")).toMatch(validationError("grep", "pattern"));
+		},
+		testTimeout(1),
+	);
+
+	// Fact:     bash has no cwd input: a cwd field is ignored and the command runs in the session cwd (omp 19.3.0 changelog: "The `bash` tool and eval `sh` helper no longer accept `cwd`")
+	// Fails if: omp honoured cwd again: pwd would print the sub directory
+	// Control:  the same call without cwd prints the session cwd
+	test(
+		"omp bash must run in the session cwd whatever cwd field it is sent",
+		async () => {
+			const run = await runOmp({
+				files,
+				turns: [
+					[{ id: "pwd-sub", name: "bash", arguments: { command: "pwd", cwd: "sub" } }],
+					[{ id: "pwd", name: "bash", arguments: { command: "pwd" } }],
+				],
+			});
+			expect(resultOf(run, "pwd").split("\n")[0]).toBe(run.work);
+			expect(resultOf(run, "pwd-sub").split("\n")[0]).toBe(run.work);
+		},
+		testTimeout(1),
+	);
+
+	// Fact:     eval takes language py or js and code
+	// Fails if: omp renamed code or language, or dropped a runtime: a cell would come back as a validation error, or rb would run
+	test(
+		"omp eval must take language py or js and code",
+		async () => {
+			const run = await runOmp({
+				turns: [
+					[
+						{ id: "py", name: "eval", arguments: { language: "py", code: "print('aca-' + 'py')" } },
+						{ id: "js", name: "eval", arguments: { language: "js", code: "console.log('aca-' + 'js')" } },
+						{ id: "rb", name: "eval", arguments: { language: "rb", code: "1" } },
+						{ id: "source", name: "eval", arguments: { language: "py", source: "1" } },
+					],
+				],
+			});
+			expect(resultOf(run, "py")).toContain("aca-py");
+			expect(resultOf(run, "js")).toContain("aca-js");
+			expect(resultOf(run, "rb")).toMatch(validationError("eval", "language"));
+			expect(resultOf(run, "source")).toMatch(validationError("eval", "code"));
+		},
+		testTimeout(1),
+	);
+});
+
+describe("omp edits", () => {
+	const files = { "a.txt": "alpha\n", "b.txt": "beta\n" };
+
+	// Fact:     edit events carry the target as path, or the hashline patch targets as paths
+	// Scope:    hashline mode is set in the config, as in real hashline use (19.5's default is sloppy; omp 19.5.1
+	//           extracts the targets of a hashline-shaped payload in sloppy mode too); replace mode stands for the modes
+	//           that send path natively. Sloppy-mode payloads are the next test's.
+	// Fails if: omp stopped extracting hashline targets, or renamed replace's path: the hook would see no target
+	test(
+		"omp edit events must carry the target as path, or hashline patch targets as paths",
+		async () => {
+			const hashline = await runOmp({
+				files,
+				hooks: { "probe.ts": PROBE_HOOK },
+				settings: "edit:\n  mode: hashline\n",
+				turns: [
+					[
+						{ id: "two", name: "edit", arguments: { input: "[a.txt#0000]\nPUT 1.=1:\n+x\n[b.txt#0000]\nPUT 1.=1:\n+y\n" } },
+						{ id: "one", name: "edit", arguments: { input: "[a.txt#0000]\nPUT 1.=1:\n+x\n" } },
+					],
+				],
+			});
+			// A made-up tag: omp rejects the edit after the hook has seen it.
+			resultOf(hashline, "two");
+			resultOf(hashline, "one");
+			expect(probeOf(hashline, "two").input.paths).toStrictEqual(["a.txt", "b.txt"]);
+			expect(probeOf(hashline, "one").input.path).toBe("a.txt");
+
+			const replace = await runOmp({
+				files,
+				hooks: { "probe.ts": PROBE_HOOK },
+				settings: "edit:\n  mode: replace\n",
+				turns: [[{ id: "replace", name: "edit", arguments: { path: "a.txt", old_string: "alpha", new_string: "omega" } }]],
+			});
+			resultOf(replace, "replace");
+			expect(replace.files.get("a.txt")).toBe("omega\n");
+			expect(probeOf(replace, "replace").input.path).toBe("a.txt");
+		},
+		testTimeout(2),
+	);
+});
