@@ -332,3 +332,81 @@ describe("omp edits", () => {
 		testTimeout(1),
 	);
 });
+
+describe("omp python eval", () => {
+	const py = (id: string, code: string) => ({ id, name: "eval", arguments: { language: "py", code } });
+
+	// Fact:     a Python cell runs !cmd and var = !cmd lines as shell, %magic lines through omp's magic of that name, and a %%magic cell through the cell magic of that name
+	// Fails if: omp passed these lines to Python unchanged: a SyntaxError instead of the shell's or magic's output
+	test(
+		"omp python cells must run !cmd as shell and %name as the omp magic",
+		async () => {
+			const run = await runOmp({
+				turns: [
+					[
+						py("shell-var", "x = !printf 'aca-%s' shell\nprint(x)"),
+						py("shell", "!printf 'aca-%s' bang"),
+						py("line-magic", "import os\nos.environ['ACA_OMP_PROBE'] = 'v-' + str(6 * 7)\nv = %env ACA_OMP_PROBE\nprint('got-' + v)"),
+						py("cell-magic", "%%bash\nprintf 'aca-%s' cell"),
+					],
+				],
+			});
+			expect(resultOf(run, "shell-var")).toContain("aca-shell");
+			expect(resultOf(run, "shell")).toContain("aca-bang");
+			expect(resultOf(run, "line-magic")).toContain("got-v-42");
+			expect(resultOf(run, "cell-magic")).toContain("aca-cell");
+		},
+		testTimeout(1),
+	);
+
+	// Fact:     omp's magics are exactly the set src/omp.rs handles: line env, set_env, load, run, cd, pwd, ls, pip, time, timeit, who, whos, reset; cell bash, capture, timeit, writefile
+	// Fails if: omp added a magic (say %cat) that the hook would only check by name: the registry would differ
+	// Control:  %cat, a magic omp doesn't have, fails as unknown
+	test(
+		"omp must define exactly the magics the hook translates",
+		async () => {
+			const run = await runOmp({
+				turns: [
+					[
+						py(
+							"registry",
+							"import json\ng = __omp_magic.__globals__\nprint('magics=' + json.dumps({'line': sorted(g['_LINE_MAGICS']), 'cell': sorted(g['_CELL_MAGICS'])}))",
+						),
+						py("cat", "%cat a.txt"),
+					],
+				],
+			});
+			const line = resultOf(run, "registry")
+				.split("\n")
+				.find((l) => l.startsWith("magics="));
+			expect(line).toBeString();
+			expect(JSON.parse((line as string).slice("magics=".length))).toStrictEqual({
+				line: ["cd", "env", "load", "ls", "pip", "pwd", "reset", "run", "set_env", "time", "timeit", "who", "whos"],
+				cell: ["bash", "capture", "timeit", "writefile"],
+			});
+			expect(resultOf(run, "cat")).toMatch(/UsageError: Line magic function .%cat. not found/);
+		},
+		testTimeout(1),
+	);
+
+	// Fact:     %env with no arguments returns every environment variable, and %env NAME returns that variable
+	// Fails if: %env only set variables, or read a snapshot from before the cell: the probe variable would be missing
+	test(
+		"omp %env must return environment variables",
+		async () => {
+			const run = await runOmp({
+				turns: [
+					[
+						py(
+							"env",
+							"import os\nos.environ['ACA_OMP_PROBE'] = 'v-' + str(6 * 7)\nall_vars = %env\none = %env ACA_OMP_PROBE\nprint('all-' + str(all_vars.get('ACA_OMP_PROBE') == 'v-42').lower(), 'one-' + str(one == 'v-42').lower())",
+						),
+					],
+				],
+			});
+			expect(resultOf(run, "env")).toContain("all-true");
+			expect(resultOf(run, "env")).toContain("one-true");
+		},
+		testTimeout(1),
+	);
+});
