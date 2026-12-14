@@ -9,11 +9,22 @@
  * records and files, never the scripted tool-call arguments; expected outputs
  * are computed by the code that runs, so their text isn't in the input.
  */
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { type OmpRun, PROBE_HOOK, type ProbeRecord, RUN_TIMEOUT_MS, runOmp, testTimeout } from "./omp/harness";
+import {
+	type OmpRun,
+	PROBE_HOOK,
+	type ProbeRecord,
+	RUN_TIMEOUT_MS,
+	realPath,
+	removeRunDirs,
+	runOmp,
+	testTimeout,
+} from "./omp/harness";
+
+afterEach(removeRunDirs);
 
 /** This call's tool result, after checking the run ended cleanly and omp answered the call. */
 const resultOf = (run: OmpRun, id: string): string => {
@@ -62,7 +73,9 @@ test("omp, bun and python must be installed", () => {
 describe("omp hooks", () => {
 	// Fact:     a tool_call hook event carries the tool name as toolName and its arguments as input, and the hook context carries the session cwd
 	// Fails if: omp renamed toolName/input or dropped ctx.cwd: the recorded fields would be undefined
-	// Scope:    the session cwd comes from --cwd and differs from the process cwd, so the two can't be confused
+	// Scope:    omp is launched in another dir with --cwd <work>, so ctx.cwd can only match by coming from --cwd (omp
+	//           chdirs into --cwd, so the hook's process.cwd() equals it as well). Paths are compared real: omp
+	//           reports /private/tmp as /tmp.
 	test(
 		"omp must pass the tool name, input and session cwd to tool_call hooks",
 		async () => {
@@ -74,7 +87,7 @@ describe("omp hooks", () => {
 			const seen = probeOf(run, "call-558");
 			expect(seen.toolName).toBe("bash");
 			expect(seen.input).toStrictEqual({ command: "printf 'aca-%s' 558", timeout: 9 });
-			expect(seen.cwd).toBe(run.work);
+			expect(realPath(seen.cwd)).toBe(realPath(run.work));
 		},
 		testTimeout(1),
 	);
@@ -193,8 +206,9 @@ describe("omp tool inputs", () => {
 					[{ id: "pwd", name: "bash", arguments: { command: "pwd" } }],
 				],
 			});
-			expect(resultOf(run, "pwd").split("\n")[0]).toBe(run.work);
-			expect(resultOf(run, "pwd-sub").split("\n")[0]).toBe(run.work);
+			const firstLine = (id: string): unknown => realPath(resultOf(run, id).split("\n")[0]);
+			expect(firstLine("pwd")).toBe(realPath(run.work));
+			expect(firstLine("pwd-sub")).toBe(realPath(run.work));
 		},
 		testTimeout(1),
 	);

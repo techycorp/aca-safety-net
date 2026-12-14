@@ -5,11 +5,13 @@
  * calls, then with "done"; every request body is kept, so a test reads the
  * tool results omp sent back, by tool-call id.
  *
- * Isolation: HOME is a scratch dir (the real ~/.omp is never read), the env is
- * PATH, HOME and TMPDIR only, and config.yml turns off the setup wizard,
- * update checks, auto-update and marketplace auto-update. Every run is bounded:
- * stdin is closed and the process is killed (SIGKILL) at RUN_TIMEOUT_MS. The
- * scratch dir is removed after the run; the session cwd's files are kept as a
+ * Isolation: HOME and TMPDIR are scratch dirs (the real ~/.omp is never read,
+ * and omp's temp files stay in the scratch root), the env is PATH, HOME and
+ * TMPDIR only, and config.yml turns off the setup wizard, update checks,
+ * auto-update and marketplace auto-update. Every run is bounded: stdin is
+ * closed and the process is killed (SIGKILL) at RUN_TIMEOUT_MS. The scratch
+ * root stays until `removeRunDirs` (call it in afterEach), so a test can
+ * resolve the paths omp reports; the session cwd's files are also kept as a
  * snapshot.
  */
 import * as fs from "node:fs";
@@ -53,7 +55,7 @@ export type OmpRun = {
 	/** Tool results omp sent to the model, by tool-call id. */
 	readonly results: ReadonlyMap<string, string>;
 	readonly probe: readonly ProbeRecord[];
-	/** The session cwd (`--cwd`), distinct from the process cwd; gone after the run. */
+	/** The session cwd (`--cwd`), distinct from the dir omp is launched in; exists until `removeRunDirs`. */
 	readonly work: string;
 	/** The session cwd's files after the run, by relative path. */
 	readonly files: ReadonlyMap<string, string>;
@@ -168,11 +170,26 @@ export const ompBinary = (): string => {
 	return bin;
 };
 
+const runDirs: string[] = [];
+
+/** Removes the scratch roots of every run so far. */
+export const removeRunDirs = (): void => {
+	runDirs.splice(0).forEach((dir) => fs.rmSync(dir, { recursive: true, force: true }));
+};
+
+/**
+ * The real path of `p` when it exists, else `p` unchanged. omp reports some
+ * paths through a symlink (/private/tmp as /tmp), so paths are compared real.
+ */
+export const realPath = (p: unknown): unknown => (typeof p === "string" && fs.existsSync(p) ? fs.realpathSync(p) : p);
+
 export const runOmp = async (options: RunOptions): Promise<OmpRun> => {
 	const omp = ompBinary();
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "aca-omp-test-"));
+	runDirs.push(root);
 	const home = path.join(root, "home");
 	const work = path.join(root, "work");
+	const tmp = path.join(root, "tmp");
 	const probeFile = path.join(root, "probe.jsonl");
 	const requests: ChatRequest[] = [];
 	const server = Bun.serve({
@@ -187,6 +204,7 @@ export const runOmp = async (options: RunOptions): Promise<OmpRun> => {
 	});
 	try {
 		fs.mkdirSync(work, { recursive: true });
+		fs.mkdirSync(tmp, { recursive: true });
 		writeFiles(work, options.files ?? {});
 		writeFiles(home, {
 			".omp/agent/models.yml": modelsYml(server.port),
@@ -197,7 +215,7 @@ export const runOmp = async (options: RunOptions): Promise<OmpRun> => {
 			[omp, "-p", "--model", "acamock/mock", "--no-session", "--cwd", work, ...(options.args ?? []), "run the probe"],
 			{
 				cwd: root,
-				env: { PATH: process.env.PATH ?? "", HOME: home, TMPDIR: os.tmpdir() },
+				env: { PATH: process.env.PATH ?? "", HOME: home, TMPDIR: tmp },
 				stdin: "ignore",
 				stdout: "pipe",
 				stderr: "pipe",
@@ -221,6 +239,5 @@ export const runOmp = async (options: RunOptions): Promise<OmpRun> => {
 		};
 	} finally {
 		server.stop(true);
-		fs.rmSync(root, { recursive: true, force: true });
 	}
 };
