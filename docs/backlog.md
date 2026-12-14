@@ -33,19 +33,24 @@ Not covered:
     (`Documentation/RelNotes/2.54.0.adoc` in the git docs): "Hook commands are
     now allowed to be defined (possibly centrally) in the configuration files,
     and run multiple of them for the same hook event."
-  - Claim test, written and passing but **uncommitted**:
-    `tests/claim_git_old_path.rs`. `/usr/bin/git` commits without running a
-    pre-commit hook defined in global git config, which the `git` on PATH
-    runs. Run on 2026-12-09 with `/usr/bin/git` 2.39.5 (Apple Git-154) and
-    git 2.56.1. Red runs: `OLD_GIT` set to `/opt/homebrew/bin/git` failed on
-    "ran the config hook"; the hook event changed to `pre-commitx` failed on
-    the control assertion.
+  - Opt-in test, [`tests/git_old_path.rs`](../tests/git_old_path.rs)
+    (`#[ignore]`, outside `just ci`; run with
+    `cargo test --test git_old_path -- --ignored`; fails when `/usr/bin/git`
+    is missing). `/usr/bin/git` commits without running a pre-commit hook
+    defined in global git config, which the `git` on PATH runs. Run on
+    2026-12-09 with `/usr/bin/git` 2.39.5 (Apple Git-154) and git 2.56.1. Red
+    runs: `OLD_GIT` set to `/opt/homebrew/bin/git` failed on "ran the config
+    hook"; the hook event changed to `pre-commitx` failed on the control
+    assertion. Passed again on 2026-12-13 with the same versions. A resumed
+    rule moves it into `just ci`.
 - **`git send-pack <remote> master`** runs no pre-push hook.
-  - Claim test, written and passing but **uncommitted**:
-    `tests/claim_git_send_pack.rs`. Run on 2026-12-09 with git 2.56.1. Red
-    runs: `send-pack` replaced by `push` failed on "ran pre-push";
-    `--dry-run` added failed on the remote-updated assertion; the hook renamed
-    to `pre-pushx` failed on the control assertion.
+  - Opt-in test, [`tests/git_send_pack.rs`](../tests/git_send_pack.rs)
+    (`#[ignore]`, outside `just ci`; run with
+    `cargo test --test git_send_pack -- --ignored`). Run on 2026-12-09 with
+    git 2.56.1. Red runs: `send-pack` replaced by `push` failed on "ran
+    pre-push"; `--dry-run` added failed on the remote-updated assertion; the
+    hook renamed to `pre-pushx` failed on the control assertion. Passed again
+    on 2026-12-13 with git 2.56.1. A resumed rule moves it into `just ci`.
 - **Edit/Write and shell writes to the global hooks**:
   `~/.config/git/hooks/*`, `/opt/homebrew/etc/git-hooks/*` and
   `/opt/homebrew/etc/gitconfig`.
