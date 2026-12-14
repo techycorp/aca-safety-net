@@ -40,10 +40,16 @@ fn home_with_config_hook(git: &str) -> (TempDir, PathBuf) {
     (dir, home)
 }
 
+/// Clears the repo-locating variables a git hook running the suite would
+/// pass down, so git acts on the throwaway repos only.
 fn run(git: &str, home: &Path, cwd: &Path, args: &[&str]) -> Output {
     Command::new(git)
         .args(args)
         .current_dir(cwd)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_CONFIG_PARAMETERS")
         .env("HOME", home)
         .env("GIT_CONFIG_GLOBAL", home.join("gitconfig"))
         .env("GIT_CONFIG_NOSYSTEM", "1")
