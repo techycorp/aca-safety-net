@@ -8,6 +8,24 @@ can set it to a file such as `~/.bashrc` and turn on appends to it. Options:
 restrict the path to a fixed directory, make `[audit]` user-config only, or
 refuse paths outside `~/.local/state`.
 
+## omp before 19.3 honours bash `cwd`
+
+omp 19.3.0 dropped bash's `cwd` input, and the hook now checks every bash
+call in the session cwd (`tests/integration/omp.test.ts`). An older omp still
+runs the command in that `cwd`: a relative `rm -rf data` sent with
+`"cwd": "/srv/app"` runs in `/srv/app` but is checked against the session
+cwd. The code before the fix had a hole there too (it checked the field's
+directory, which a newer omp ignores). The project declares no minimum omp
+version. Options: block a bash call whose `cwd` field lies outside the
+session cwd, or declare omp >= 19.3.0 in the README.
+
+## Test harness gaps
+
+- No test guards the `env_remove` lines in the git tests'
+  (`tests/git_hooks.rs`, `tests/git_old_path.rs`, `tests/git_send_pack.rs`)
+  `git` helpers; removing them only shows up when the suite runs with a
+  leaked `GIT_DIR`, as in the red runs recorded in their commits.
+
 ## Stopped: rules the dotfiles global git hooks rely on
 
 The dotfiles repo installs global git hooks on this Mac (no commits or pushes
