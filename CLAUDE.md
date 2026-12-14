@@ -42,9 +42,9 @@ cat /home/user/.env
 - Build release: `just release`
 - **Install: `just install`** (NEVER manually cp the binary - always use this command)
 - Full CI check: `just ci`
-- Real-git claim tests (`tests/claim_*.rs`, `#[ignore]`, not part of `just ci`):
-  `cargo test --test claim_git_hooks -- --ignored`. They run the `git` on PATH in
-  throwaway repos with a scratch HOME and global config.
+- `tests/git_hooks.rs` runs the `git` on PATH in throwaway repos with a scratch
+  HOME and global config, as part of `just test` and `just ci`; it fails when git
+  is missing.
 
 ## Working in this repo
 
