@@ -1,4 +1,6 @@
 //! The binary in omp mode (`--agent omp`), fed omp tool calls.
+//! The omp input shapes used here are checked against the installed omp in
+//! `tests/integration/omp.test.ts`.
 
 use assert_cmd::cargo::cargo_bin_cmd;
 use serde_json::{Value, json};
